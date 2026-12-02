@@ -1,0 +1,209 @@
+# chat.py
+import socket
+import threading
+from typing import Callable, Dict, Optional
+from models import Event, Peer
+from protocol import ProtocolError, encode_tcp_packet, recv_tcp_packet
+
+
+class ChatTransport:
+    def __init__(
+        self,
+        my_peer_id: str,
+        my_name: str,
+        tcp_port: int,
+        event_callback: Optional[Callable[[Event], None]] = None,
+    ):
+        self.my_peer_id = my_peer_id
+        self.my_name = my_name
+        self.tcp_port = tcp_port
+        self.event_callback = event_callback
+
+        self._server_sock: Optional[socket.socket] = None
+        self._connections: Dict[str, socket.socket] = {}
+        self._send_locks: Dict[str, threading.Lock] = {}
+        self._lock = threading.Lock()
+        self._running = False
+
+    def start(self) -> None:
+        self._running = True
+        self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server_sock.bind(("0.0.0.0", self.tcp_port))
+        self._server_sock.listen(16)
+        self._server_sock.settimeout(1.0)
+
+        threading.Thread(target=self._accept_loop, name="TCP-Acceptor", daemon=True).start()
+
+    def stop(self) -> None:
+        self._running = False
+        with self._lock:
+            peer_ids = list(self._connections.keys())
+        for pid in peer_ids:
+            self.disconnect_peer(pid, send_bye=True)
+        if self._server_sock:
+            try:
+                self._server_sock.close()
+            except OSError:
+                pass
+
+    def is_connected(self, peer_id: str) -> bool:
+        with self._lock:
+            return peer_id in self._connections
+
+    def connect_to_peer(self, peer: Peer) -> bool:
+        """Thiết lập kết nối TCP tới peer nếu chưa kết nối."""
+        if peer.peer_id == self.my_peer_id:
+            return False
+        if self.is_connected(peer.peer_id):
+            return True
+        if peer.status == "offline":
+            return False
+
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(5.0)
+            sock.connect((peer.ip, peer.tcp_port))
+            sock.settimeout(None)
+
+            # Gửi gói định danh HELLO ngay sau khi bắt tay TCP
+            hello_pkt = encode_tcp_packet(
+                "HELLO",
+                {"peer_id": self.my_peer_id, "name": self.my_name, "tcp_port": self.tcp_port},
+            )
+            sock.sendall(hello_pkt)
+
+            self._register_connection(peer.peer_id, sock)
+            threading.Thread(
+                target=self._client_recv_loop,
+                args=(sock, peer.peer_id),
+                name=f"TCP-Recv-{peer.name}",
+                daemon=True,
+            ).start()
+            return True
+        except OSError:
+            return False
+
+    def disconnect_peer(self, peer_id: str, send_bye: bool = False) -> None:
+        if send_bye:
+            try:
+                self.send_packet(peer_id, "BYE", {})
+            except Exception:
+                pass
+
+        sock = None
+        with self._lock:
+            sock = self._connections.pop(peer_id, None)
+            self._send_locks.pop(peer_id, None)
+
+        if sock:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            self._emit(Event("PEER_DISCONNECTED", {"peer_id": peer_id}))
+
+    def send_packet(self, peer_id: str, pkt_type: str, meta: dict, binary_data: bytes = b"") -> bool:
+        with self._lock:
+            sock = self._connections.get(peer_id)
+            send_lock = self._send_locks.get(peer_id)
+
+        if not sock or not send_lock:
+            return False
+
+        raw_frame = encode_tcp_packet(pkt_type, meta, binary_data)
+        try:
+            with send_lock:
+                sock.sendall(raw_frame)
+            return True
+        except OSError:
+            self.disconnect_peer(peer_id, send_bye=False)
+            return False
+
+    def _register_connection(self, peer_id: str, sock: socket.socket) -> None:
+        old_sock = None
+        with self._lock:
+            if peer_id in self._connections:
+                old_sock = self._connections[peer_id]
+            self._connections[peer_id] = sock
+            self._send_locks[peer_id] = threading.Lock()
+
+        if old_sock:
+            try:
+                old_sock.close()
+            except OSError:
+                pass
+
+        self._emit(Event("PEER_CONNECTED", {"peer_id": peer_id}))
+
+    def _accept_loop(self) -> None:
+        while self._running and self._server_sock:
+            try:
+                client_sock, addr = self._server_sock.accept()
+                client_sock.settimeout(None)
+                threading.Thread(
+                    target=self._client_recv_loop,
+                    args=(client_sock, None, addr[0]),
+                    name=f"TCP-Incoming-{addr[0]}",
+                    daemon=True,
+                ).start()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    def _client_recv_loop(
+        self, sock: socket.socket, known_peer_id: Optional[str], remote_ip: str = ""
+    ) -> None:
+        peer_id = known_peer_id
+        try:
+            # Nếu là kết nối đến, gói đầu tiên bắt buộc là HELLO để xác thực danh tính peer
+            if peer_id is None:
+                pkt_type, meta, _ = recv_tcp_packet(sock)
+                if pkt_type != "HELLO" or "peer_id" not in meta:
+                    sock.close()
+                    return
+                peer_id = meta["peer_id"]
+                self._register_connection(peer_id, sock)
+
+            while self._running:
+                pkt_type, meta, binary_data = recv_tcp_packet(sock)
+                if pkt_type == "BYE":
+                    break
+                elif pkt_type == "MSG":
+                    self._emit(
+                        Event(
+                            "MSG_RECEIVED",
+                            {
+                                "peer_id": peer_id,
+                                "text": binary_data.decode("utf-8", errors="replace"),
+                                "msg_id": meta.get("msg_id"),
+                            },
+                        )
+                    )
+                elif pkt_type.startswith("FILE_"):
+                    self._emit(
+                        Event(
+                            "FILE_PACKET_RECEIVED",
+                            {
+                                "peer_id": peer_id,
+                                "pkt_type": pkt_type,
+                                "meta": meta,
+                                "binary_data": binary_data,
+                            },
+                        )
+                    )
+        except (ConnectionError, ProtocolError, OSError):
+            pass
+        finally:
+            if peer_id:
+                self.disconnect_peer(peer_id, send_bye=False)
+            else:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+    def _emit(self, event: Event) -> None:
+        if self.event_callback:
+            self.event_callback(event)

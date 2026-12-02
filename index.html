@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LAN P2P Chat & File Sharing</title>
+  <style>
+    :root {
+      --bg: #f3f5f9;
+      --panel: #ffffff;
+      --border: #dfe4ec;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --text: #1e293b;
+      --muted: #64748b;
+      --online: #16a34a;
+      --away: #d97706;
+      --offline: #94a3b8;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      overflow: hidden;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 310px 1fr 290px;
+      width: 100%;
+      height: 100%;
+    }
+
+    .pane {
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .pane-left {
+      border-right: 1px solid var(--border);
+    }
+
+    .pane-right {
+      border-left: 1px solid var(--border);
+    }
+
+    .pane-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      background: #fafbfc;
+    }
+
+    /* --- KHUNG BÊN TRÁI --- */
+    .btn-list {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+    }
+
+    .btn-list:hover {
+      background: var(--primary-hover);
+    }
+
+    .peer-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+    }
+
+    .peer-item {
+      padding: 10px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      margin-bottom: 6px;
+      transition: 0.15s;
+    }
+
+    .peer-item:hover {
+      background: #f1f5f9;
+    }
+
+    .peer-item.active {
+      background: #eff6ff;
+      border-color: #bfdbfe;
+    }
+
+    .peer-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 4px;
+    }
+
+    .peer-name {
+      font-weight: 600;
+      font-size: 14px;
+    }
+
+    .badge-unread {
+      background: #ef4444;
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 700;
+    }
+
+    .peer-meta {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 11px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .dot.online { background: var(--online); }
+    .dot.away { background: var(--away); }
+    .dot.offline { background: var(--offline); }
+
+    /* --- KHUNG CHÍNH GIỮA --- */
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: #f8fafc;
+    }
+
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      color: var(--muted);
+    }
+
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 72%;
+    }
+
+    .msg-row.me {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+
+    .msg-row.them {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+
+    .msg-row.sys {
+      align-self: center;
+      max-width: 90%;
+    }
+
+    .msg-bubble {
+      padding: 9px 13px;
+      border-radius: 12px;
+      font-size: 14px;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    .msg-row.me .msg-bubble {
+      background: var(--primary);
+      color: #fff;
+      border-bottom-right-radius: 3px;
+    }
+
+    .msg-row.them .msg-bubble {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 3px;
+    }
+
+    .msg-row.sys .msg-bubble {
+      background: #e2e8f0;
+      color: #334155;
+      font-size: 12px;
+      padding: 5px 12px;
+      border-radius: 999px;
+    }
+
+    .msg-time {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .file-card {
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 10px 12px;
+      min-width: 240px;
+    }
+
+    .progress-bar {
+      height: 6px;
+      background: #e2e8f0;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--online);
+      transition: width 0.15s;
+    }
+
+    .chat-input-bar {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      background: #fff;
+    }
+
+    .chat-input-bar input[type="text"] {
+      flex: 1;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      outline: none;
+      font-size: 14px;
+    }
+
+    .chat-input-bar input[type="text"]:focus {
+      border-color: var(--primary);
+    }
+
+    .btn-icon,
+    .btn-send {
+      padding: 9px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+    }
+
+    .btn-send {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+
+    .btn-send:disabled,
+    .btn-icon:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* --- KHUNG BÊN PHẢI --- */
+    .profile-box {
+      padding: 20px 16px;
+      text-align: center;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .avatar {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #2563eb, #3b82f6);
+      color: #fff;
+      font-size: 24px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 10px;
+    }
+
+    .info-section {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 13px;
+    }
+
+    .info-card {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+
+    .info-label {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .info-val {
+      font-weight: 600;
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    select.status-select {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      margin-top: 6px;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- KHUNG BÊN TRÁI -->
+    <aside class="pane pane-left">
+      <div class="pane-header">
+        <span>Người dùng mạng LAN</span>
+        <button class="btn-list" onclick="refreshPeers()">/list</button>
+      </div>
+      <div id="peerList" class="peer-list"></div>
+    </aside>
+
+    <!-- KHUNG CHÍNH GIỮA -->
+    <main class="pane">
+      <div class="pane-header">
+        <span id="chatHeaderTitle">Chưa chọn cuộc trò chuyện</span>
+        <span id="chatHeaderSub" style="font-size:12px; color:var(--muted); font-weight:400;"></span>
+      </div>
+      <div id="chatMessages" class="chat-messages">
+        <div class="empty-state">Nhấn <b>/list</b> hoặc chọn một người dùng bên trái để bắt đầu trò chuyện TCP.</div>
+      </div>
+      <div class="chat-input-bar">
+        <input type="file" id="fileInput" style="display:none" onchange="handleFileUpload(event)" />
+        <button class="btn-icon" id="btnUpload" onclick="document.getElementById('fileInput').click()" disabled>📎 Gửi tệp</button>
+        <input type="text" id="msgInput" placeholder="Nhập tin nhắn..." onkeydown="if(event.key==='Enter') sendMessage()" disabled />
+        <button class="btn-send" id="btnSend" onclick="sendMessage()" disabled>Gửi</button>
+      </div>
+    </main>
+
+    <!-- KHUNG BÊN PHẢI -->
+    <aside class="pane pane-right">
+      <div class="pane-header"><span>Thông tin phiên làm việc</span></div>
+      <div class="profile-box">
+        <div class="avatar" id="myAvatar">?</div>
+        <div style="font-size:16px; font-weight:700;" id="myName">...</div>
+        <div style="font-size:12px; color:var(--muted); margin-top:2px;" id="myEndpoint">...</div>
+        <div style="margin-top:10px; text-align:left;">
+          <span class="info-label">Trạng thái hoạt động (UDP)</span>
+          <select id="myStatusSelect" class="status-select" onchange="changeMyStatus(this.value)">
+            <option value="online">🟢 Online (Trực tuyến)</option>
+            <option value="away">🟡 Away (Vắng mặt)</option>
+          </select>
+        </div>
+      </div>
+      <div class="info-section">
+        <div class="info-card">
+          <div class="info-label">Đang kết nối tới người dùng</div>
+          <div class="info-val" id="connTargetName">Chưa kết nối</div>
+        </div>
+        <div class="info-card">
+          <div class="info-label">Địa chỉ IP & Cổng TCP đích</div>
+          <div class="info-val" id="connTargetIp">—</div>
+        </div>
+        <div class="info-card">
+          <div class="info-label">Trạng thái kênh TCP</div>
+          <div class="info-val" id="connStateText">Đang chờ chọn peer</div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    let appState = { me: {}, peers: [], active_peer_id: null, messages: {}, transfers: {} };
+
+    async function fetchState() {
+      const res = await fetch('/api/state');
+      appState = await res.json();
+      renderAll();
+    }
+
+    async function refreshPeers() {
+      const res = await fetch('/api/peers/refresh', { method: 'POST' });
+      const data = await res.json();
+      appState.peers = data.peers;
+      renderPeerList();
+    }
+
+    async function selectPeer(peerId) {
+      const res = await fetch('/api/chat/select', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ peer_id: peerId })
+      });
+      const data = await res.json();
+      if (!data.ok) alert(data.error || 'Không thể kết nối tới người dùng này.');
+      await fetchState();
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById('msgInput');
+      const text = input.value.trim();
+      if (!text || !appState.active_peer_id) return;
+      input.value = '';
+      await fetch('/api/chat/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ peer_id: appState.active_peer_id, text })
+      });
+    }
+
+    async function handleFileUpload(ev) {
+      const file = ev.target.files[0];
+      ev.target.value = '';
+      if (!file || !appState.active_peer_id) return;
+      await fetch('/api/file/send', {
+        method: 'POST',
+        headers: {
+          'X-Peer-Id': appState.active_peer_id,
+          'X-Filename': encodeURIComponent(file.name)
+        },
+        body: file
+      });
+    }
+
+    async function changeMyStatus(status) {
+      await fetch('/api/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status })
+      });
+    }
+
+    function renderAll() {
+      const me = appState.me || {};
+      document.getElementById('myName').textContent = me.name || 'Unknown';
+      document.getElementById('myAvatar').textContent = (me.name || '?')[0].toUpperCase();
+      document.getElementById('myEndpoint').textContent = `ID: ${me.peer_id} | TCP: ${me.tcp_port} | UDP: ${me.udp_port}`;
+      document.getElementById('myStatusSelect').value = me.status || 'online';
+
+      renderPeerList();
+      renderChatPane();
+      renderRightConnectionInfo();
+    }
+
+    function renderPeerList() {
+      const box = document.getElementById('peerList');
+      if (!appState.peers.length) {
+        box.innerHTML = '<div style="padding:16px; color:var(--muted); font-size:13px; text-align:center;">Chưa phát hiện peer nào trong mạng LAN...</div>';
+        return;
+      }
+      box.innerHTML = appState.peers.map((p, idx) => `
+        <div class="peer-item ${p.peer_id === appState.active_peer_id ? 'active' : ''}" onclick="selectPeer('${p.peer_id}')">
+          <div class="peer-top">
+            <span class="peer-name">#${idx + 1}. ${escapeHtml(p.name)}</span>
+            ${p.unread_count > 0 ? `<span class="badge-unread">${p.unread_count}</span>` : ''}
+          </div>
+          <div class="peer-meta">
+            <span>${p.ip}:${p.tcp_port}</span>
+            <span class="status-pill"><span class="dot ${p.status}"></span>${p.status}</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderChatPane() {
+      const activePeer = appState.peers.find(p => p.peer_id === appState.active_peer_id);
+      const titleEl = document.getElementById('chatHeaderTitle');
+      const subEl = document.getElementById('chatHeaderSub');
+      const msgBox = document.getElementById('chatMessages');
+      const msgInput = document.getElementById('msgInput');
+      const btnSend = document.getElementById('btnSend');
+      const btnUpload = document.getElementById('btnUpload');
+
+      if (!activePeer) {
+        titleEl.textContent = 'Chưa chọn cuộc trò chuyện';
+        subEl.textContent = '';
+        msgInput.disabled = true;
+        btnSend.disabled = true;
+        btnUpload.disabled = true;
+        return;
+      }
+
+      titleEl.textContent = `Trò chuyện với ${activePeer.name}`;
+      subEl.textContent = `${activePeer.ip}:${activePeer.tcp_port} (${activePeer.status})`;
+      const canSend = activePeer.connected && activePeer.status !== 'offline';
+      msgInput.disabled = !canSend;
+      btnSend.disabled = !canSend;
+      btnUpload.disabled = !canSend;
+
+      const list = appState.messages[activePeer.peer_id] || [];
+      msgBox.innerHTML = list.map(m => {
+        if (m.kind === 'file') {
+          const t = appState.transfers[m.transfer_id] || m;
+          const label = t.direction === 'outgoing' ? 'Đang gửi tệp' : 'Đang nhận tệp';
+          const statusText = t.status === 'completed'
+            ? (t.direction === 'outgoing' ? '100% Đã gửi xong' : `100% Đã lưu tại downloads/${escapeHtml(t.filename)}`)
+            : `${t.percent || 0}% (${label})`;
+          return `
+            <div class="msg-row ${m.sender === 'me' ? 'me' : 'them'}">
+              <div class="file-card">
+                <div style="font-weight:600; font-size:13px;">📄 ${escapeHtml(t.filename)}</div>
+                <div style="font-size:12px; color:var(--muted); margin-top:2px;">${statusText}</div>
+                <div class="progress-bar"><div class="progress-fill" style="width:${t.percent || 0}%"></div></div>
+              </div>
+              <div class="msg-time">${m.time}</div>
+            </div>`;
+        }
+        const cls = m.sender === 'me' ? 'me' : (m.sender === 'system' ? 'sys' : 'them');
+        return `
+          <div class="msg-row ${cls}">
+            <div class="msg-bubble">${escapeHtml(m.text)}</div>
+            ${cls !== 'sys' ? `<div class="msg-time">${m.time}</div>` : ''}
+          </div>`;
+      }).join('');
+      msgBox.scrollTop = msgBox.scrollHeight;
+    }
+
+    function renderRightConnectionInfo() {
+      const activePeer = appState.peers.find(p => p.peer_id === appState.active_peer_id);
+      if (!activePeer) {
+        document.getElementById('connTargetName').textContent = 'Chưa kết nối';
+        document.getElementById('connTargetIp').textContent = '—';
+        document.getElementById('connStateText').textContent = 'Chưa chọn đối tác';
+        return;
+      }
+      document.getElementById('connTargetName').textContent = activePeer.name;
+      document.getElementById('connTargetIp').textContent = `${activePeer.ip}:${activePeer.tcp_port}`;
+      document.getElementById('connStateText').textContent = activePeer.connected
+        ? '🟢 Đã thiết lập phiên TCP'
+        : '🔴 Đã ngắt kết nối TCP';
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+      }[c]));
+    }
+
+    // Lắng nghe sự kiện real-time qua SSE
+    const evtSource = new EventSource('/api/events');
+    evtSource.onmessage = () => fetchState();
+    fetchState();
+  </script>
+</body>
+</html>

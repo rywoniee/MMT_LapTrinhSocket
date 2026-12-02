@@ -1,0 +1,226 @@
+# main.py
+import argparse
+import datetime
+import threading
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+from chat import ChatTransport
+from discovery import DiscoveryService
+from file_transfer import FileTransferService
+from models import Event
+from web_app import WebAppServer
+
+
+class P2PApplication:
+    def __init__(self, name: str, tcp_port: int, udp_port: int, web_port: int):
+        self.peer_id = uuid.uuid4().hex[:8]
+        self.name = name
+        self.tcp_port = tcp_port
+        self.udp_port = udp_port
+        self.web_port = web_port
+
+        self._state_lock = threading.Lock()
+        self.active_peer_id: Optional[str] = None
+        self.messages: Dict[str, List[Dict[str, Any]]] = {}
+        self.transfers: Dict[str, Dict[str, Any]] = {}
+
+        # Khởi tạo 4 thành phần dịch vụ
+        self.discovery = DiscoveryService(
+            my_peer_id=self.peer_id,
+            my_name=self.name,
+            my_tcp_port=self.tcp_port,
+            udp_port=self.udp_port,
+            event_callback=self.route_event,
+        )
+        self.transport = ChatTransport(
+            my_peer_id=self.peer_id,
+            my_name=self.name,
+            tcp_port=self.tcp_port,
+            event_callback=self.route_event,
+        )
+        self.file_service = FileTransferService(
+            transport=self.transport,
+            download_dir="downloads",
+            event_callback=self.route_event,
+        )
+        self.web_app = WebAppServer(
+            host="127.0.0.1",
+            port=self.web_port,
+            api_handlers={
+                "get_state": self.get_state,
+                "refresh_peers": self.refresh_peers,
+                "select_peer": self.select_peer,
+                "send_message": self.send_message,
+                "send_file": self.send_file,
+                "set_status": self.set_status,
+            },
+        )
+
+    def start(self) -> None:
+        self.transport.start()
+        self.discovery.start()
+        self.web_app.start()
+        print(f"[*] Peer '{self.name}' (ID: {self.peer_id}) đã khởi động:")
+        print(f"    - TCP Socket : 0.0.0.0:{self.tcp_port}")
+        print(f"    - UDP Beacon : 0.0.0.0:{self.udp_port}")
+        print(f"    - Web UI     : http://127.0.0.1:{self.web_port}")
+
+    def stop(self) -> None:
+        self.discovery.stop()
+        self.transport.stop()
+
+    # --- ĐỊNH TUYẾN SỰ KIỆN TRUNG TÂM ---
+    def route_event(self, event: Event) -> None:
+        etype = event.type
+        p = event.payload
+
+        if etype == "PEER_CONNECTED":
+            pid = p["peer_id"]
+            self.discovery.mark_peer_connected(pid, True)
+            self._append_system_msg(pid, "Đã thiết lập kết nối TCP.")
+
+        elif etype == "PEER_DISCONNECTED":
+            pid = p["peer_id"]
+            self.discovery.mark_peer_connected(pid, False)
+            self.file_service.cleanup_peer_transfers(pid)
+            self._append_system_msg(pid, "Đối tác đã ngắt kết nối TCP.")
+
+        elif etype == "MSG_RECEIVED":
+            pid = p["peer_id"]
+            self._append_message(pid, "them", p["text"])
+            with self._state_lock:
+                is_current = (self.active_peer_id == pid)
+            if not is_current:
+                self.discovery.increment_unread(pid)
+
+        elif etype == "FILE_PACKET_RECEIVED":
+            self.file_service.handle_file_packet(
+                p["peer_id"], p["pkt_type"], p["meta"], p["binary_data"]
+            )
+
+        elif etype == "FILE_PROGRESS":
+            tid = p["transfer_id"]
+            pid = p["peer_id"]
+            with self._state_lock:
+                is_new = tid not in self.transfers
+                self.transfers[tid] = p
+                if is_new:
+                    self.messages.setdefault(pid, []).append(
+                        {
+                            "kind": "file",
+                            "transfer_id": tid,
+                            "sender": "me" if p["direction"] == "outgoing" else "them",
+                            "time": self._now_str(),
+                        }
+                    )
+                    if p["direction"] == "incoming" and self.active_peer_id != pid:
+                        self.discovery.increment_unread(pid)
+
+        elif etype == "FILE_ERROR":
+            pid = p.get("peer_id")
+            if pid:
+                self._append_system_msg(pid, f"[Lỗi tệp] {p.get('message')}")
+
+        # Đẩy sự kiện lên giao diện Web qua SSE
+        self.web_app.push_event(event)
+
+    # --- API CHO GIAO DIỆN WEB ---
+    def get_state(self) -> Dict[str, Any]:
+        peers = [peer.to_dict() for peer in self.discovery.get_peers()]
+        with self._state_lock:
+            return {
+                "me": {
+                    "peer_id": self.peer_id,
+                    "name": self.name,
+                    "tcp_port": self.tcp_port,
+                    "udp_port": self.udp_port,
+                    "status": self.discovery.status,
+                },
+                "peers": peers,
+                "active_peer_id": self.active_peer_id,
+                "messages": self.messages,
+                "transfers": self.transfers,
+            }
+
+    def refresh_peers(self) -> Dict[str, Any]:
+        self.discovery.broadcast_now()
+        return {"peers": [p.to_dict() for p in self.discovery.get_peers()]}
+
+    def select_peer(self, peer_id: str) -> Dict[str, Any]:
+        peer = self.discovery.get_peer(peer_id)
+        if not peer:
+            return {"ok": False, "error": "Không tìm thấy người dùng."}
+        if peer.status == "offline":
+            return {"ok": False, "error": f"{peer.name} hiện đang ngoại tuyến (offline)."}
+
+        if not self.transport.is_connected(peer_id):
+            ok = self.transport.connect_to_peer(peer)
+            if not ok:
+                return {"ok": False, "error": f"Không thể mở kết nối TCP tới {peer.name} ({peer.ip}:{peer.tcp_port})."}
+
+        with self._state_lock:
+            self.active_peer_id = peer_id
+        self.discovery.reset_unread(peer_id)
+        self.web_app.push_event(Event("CHAT_SELECTED", {"peer_id": peer_id}))
+        return {"ok": True}
+
+    def send_message(self, peer_id: str, text: str) -> Dict[str, Any]:
+        clean = text.strip()
+        if not clean:
+            return {"ok": False}
+        ok = self.transport.send_packet(
+            peer_id,
+            "MSG",
+            {"msg_id": uuid.uuid4().hex[:8]},
+            binary_data=clean.encode("utf-8"),
+        )
+        if not ok:
+            return {"ok": False, "error": "Gửi tin nhắn thất bại (mất kết nối)."}
+
+        self._append_message(peer_id, "me", clean)
+        self.web_app.push_event(Event("MSG_SENT", {"peer_id": peer_id}))
+        return {"ok": True}
+
+    def send_file(self, peer_id: str, temp_file_path: str) -> Dict[str, Any]:
+        tid = self.file_service.send_file_async(peer_id, temp_file_path)
+        return {"ok": tid is not None, "transfer_id": tid}
+
+    def set_status(self, status: str) -> Dict[str, Any]:
+        self.discovery.set_status(status)
+        self.web_app.push_event(Event("STATUS_CHANGED", {"status": status}))
+        return {"ok": True}
+
+    def _append_message(self, peer_id: str, sender: str, text: str) -> None:
+        with self._state_lock:
+            self.messages.setdefault(peer_id, []).append(
+                {"kind": "text", "sender": sender, "text": text, "time": self._now_str()}
+            )
+
+    def _append_system_msg(self, peer_id: str, text: str) -> None:
+        with self._state_lock:
+            self.messages.setdefault(peer_id, []).append(
+                {"kind": "system", "sender": "system", "text": text, "time": self._now_str()}
+            )
+
+    @staticmethod
+    def _now_str() -> str:
+        return datetime.datetime.now().strftime("%H:%M:%S")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="LAN P2P Chat & File Sharing")
+    parser.add_argument("--name", required=True, help="Tên hiển thị của người dùng")
+    parser.add_argument("--port", type=int, default=5001, help="Cổng lắng nghe TCP")
+    parser.add_argument("--udp-port", type=int, default=9999, help="Cổng UDP Broadcast")
+    parser.add_argument("--web-port", type=int, default=8001, help="Cổng giao diện Web")
+    args = parser.parse_args()
+
+    app = P2PApplication(name=args.name, tcp_port=args.port, udp_port=args.udp_port, web_port=args.web_port)
+    app.start()
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("\n[*] Đang tắt ứng dụng...")
+        app.stop()
