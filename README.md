@@ -4,11 +4,38 @@
 
 
 ## How to run
-Run the web-app:
+Install the runtime dependency (Python 3.9 or newer):
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Run the web-app (web is the default UI):
 
 ```bash
 python main.py --name user_name --port 5001 --web-port 8001
 ```
+
+Explicit web mode:
+
+```bash
+python main.py --name Quan --port 5001 --ui web
+```
+
+Terminal mode starts TCP chat and UDP discovery without an HTTP server or browser:
+
+```bash
+python main.py --name Quan --port 5001 --ui cli
+python main.py --name Quan --port 5001 --ui cli --bcast 127.255.255.255
+```
+
+The terminal shows configured ports and peer/message events. Its commands are
+`/help` and `/quit`; Ctrl+C or EOF also shuts down services and exits. Blank input
+is ignored. Sending text, peer selection, and file commands are not available in
+the terminal yet; the web interface retains those features. Background output
+uses `prompt_toolkit.patch_stdout()` to preserve partially typed input.
+Web mode can run without installing the terminal-only dependency.
+
 You can change the port and the web-port to suit to your needs:
 - port: the port that listening TCP
 - web-port: web interface portal
@@ -46,7 +73,7 @@ Socket failures are reported on stderr with the operation, address, and OS error
 Repeated identical send failures are reported once until a send succeeds; later
 announcements continue to retry the configured destination.
 
-Run the automated tests (mocked sockets; no LAN peers required):
+Run the automated tests (no LAN peers required; lifecycle tests use loopback sockets):
 
 ```bash
 python -m unittest discover -s tests -v

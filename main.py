@@ -5,7 +5,7 @@ import ipaddress
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from chat import ChatTransport
 from discovery import DiscoveryService
 from file_transfer import FileTransferService
@@ -14,19 +14,21 @@ from web_app import WebAppServer
 
 
 class P2PApplication:
-    def __init__(self, name: str, tcp_port: int, udp_port: int, web_port: int, bcast: str = "255.255.255.255"):
+    def __init__(self, name: str, tcp_port: int, udp_port: int, web_port: int, bcast: str = "255.255.255.255", ui: str = "web"):
         self.peer_id = uuid.uuid4().hex[:8]
         self.name = name
         self.tcp_port = tcp_port
         self.udp_port = udp_port
         self.web_port = web_port
+        self._stopped = False
+        self._event_handler: Optional[Callable[[Event], None]] = None
 
         self._state_lock = threading.Lock()
         self.active_peer_id: Optional[str] = None
         self.messages: Dict[str, List[Dict[str, Any]]] = {}
         self.transfers: Dict[str, Dict[str, Any]] = {}
 
-        # Khởi tạo 4 thành phần dịch vụ
+        # Khởi tạo các dịch vụ
         self.discovery = DiscoveryService(
             my_peer_id=self.peer_id,
             my_name=self.name,
@@ -57,24 +59,43 @@ class P2PApplication:
                 "send_file": self.send_file,
                 "set_status": self.set_status,
             },
-        )
+        ) if ui == "web" else None
+        if self.web_app:
+            self.set_event_handler(self.web_app.push_event)
+
+    def set_event_handler(self, handler: Optional[Callable[[Event], None]]) -> None:
+        self._event_handler = handler
 
     def start(self) -> None:
-        self.transport.start()
         try:
+            self.transport.start()
             self.discovery.start()
-        except OSError:
-            self.transport.stop()
+            if self.web_app:
+                self.web_app.start()
+        except BaseException:
+            self.stop()
             raise
-        self.web_app.start()
-        print(f"[*] Peer '{self.name}' (ID: {self.peer_id}) đã khởi động:")
-        print(f"    - TCP Socket : 0.0.0.0:{self.tcp_port}")
-        print(f"    - UDP Beacon : 0.0.0.0:{self.udp_port}")
-        print(f"    - Web UI     : http://127.0.0.1:{self.web_port}")
+        if self.web_app:
+            print(f"[*] Peer '{self.name}' (ID: {self.peer_id}) đã khởi động:")
+            print(f"    - TCP Socket : 0.0.0.0:{self.tcp_port}")
+            print(f"    - UDP Beacon : 0.0.0.0:{self.udp_port}")
+            print(f"    - Web UI     : http://127.0.0.1:{self.web_port}")
 
     def stop(self) -> None:
+        if self._stopped:
+            return
+        self._stopped = True
+        if self.web_app:
+            self.web_app.stop()
         self.discovery.stop()
         self.transport.stop()
+        self.file_service.stop()
+        self.set_event_handler(None)
+
+    def _notify_interface(self, event: Event) -> None:
+        handler = self._event_handler
+        if handler:
+            handler(event)
 
     # --- ĐỊNH TUYẾN SỰ KIỆN TRUNG TÂM ---
     def route_event(self, event: Event) -> None:
@@ -128,8 +149,7 @@ class P2PApplication:
             if pid:
                 self._append_system_msg(pid, f"[Lỗi tệp] {p.get('message')}")
 
-        # Đẩy sự kiện lên giao diện Web qua SSE
-        self.web_app.push_event(event)
+        self._notify_interface(event)
 
     # --- API CHO GIAO DIỆN WEB ---
     def get_state(self) -> Dict[str, Any]:
@@ -168,7 +188,7 @@ class P2PApplication:
         with self._state_lock:
             self.active_peer_id = peer_id
         self.discovery.reset_unread(peer_id)
-        self.web_app.push_event(Event("CHAT_SELECTED", {"peer_id": peer_id}))
+        self._notify_interface(Event("CHAT_SELECTED", {"peer_id": peer_id}))
         return {"ok": True}
 
     def send_message(self, peer_id: str, text: str) -> Dict[str, Any]:
@@ -185,7 +205,7 @@ class P2PApplication:
             return {"ok": False, "error": "Gửi tin nhắn thất bại (mất kết nối)."}
 
         self._append_message(peer_id, "me", clean)
-        self.web_app.push_event(Event("MSG_SENT", {"peer_id": peer_id}))
+        self._notify_interface(Event("MSG_SENT", {"peer_id": peer_id}))
         return {"ok": True}
 
     def send_file(self, peer_id: str, temp_file_path: str) -> Dict[str, Any]:
@@ -196,7 +216,7 @@ class P2PApplication:
         if status not in ("online", "away"):
             return {"ok": False, "error": "Trạng thái không hợp lệ. Chỉ chấp nhận online hoặc away."}
         self.discovery.set_status(status)
-        self.web_app.push_event(Event("STATUS_CHANGED", {"status": status}))
+        self._notify_interface(Event("STATUS_CHANGED", {"status": status}))
         return {"ok": True}
 
     def _append_message(self, peer_id: str, sender: str, text: str) -> None:
@@ -230,15 +250,29 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("--udp-port", type=int, default=9999, help="Cổng UDP Broadcast")
     parser.add_argument("--web-port", type=int, default=8001, help="Cổng giao diện Web")
     parser.add_argument("--bcast", type=_ipv4_address, default="255.255.255.255", help="Địa chỉ IPv4 đích UDP Broadcast")
+    parser.add_argument("--ui", choices=("cli", "web"), default="web", help="Giao diện người dùng (mặc định: web)")
     args = parser.parse_args(argv)
 
-    app = P2PApplication(name=args.name, tcp_port=args.port, udp_port=args.udp_port, web_port=args.web_port, bcast=args.bcast)
-    app.start()
+    if args.ui == "cli":
+        try:
+            from cli import TerminalUI
+        except ModuleNotFoundError as exc:
+            if exc.name and exc.name.split(".")[0] == "prompt_toolkit":
+                parser.exit(1, "CLI mode requires prompt_toolkit. Install it with: python -m pip install -r requirements.txt\n")
+            raise
+
+    app = P2PApplication(name=args.name, tcp_port=args.port, udp_port=args.udp_port, web_port=args.web_port, bcast=args.bcast, ui=args.ui)
+    if args.ui == "cli":
+        TerminalUI(app).run()
+        return
+
     try:
+        app.start()
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
         print("\n[*] Đang tắt ứng dụng...")
+    finally:
         app.stop()
 
 

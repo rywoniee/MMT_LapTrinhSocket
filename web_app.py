@@ -28,6 +28,8 @@ class WebAppServer:
         self._sse_clients: List[queue.Queue] = []
         self._sse_lock = threading.Lock()
         self._httpd: Optional[ThreadingHTTPServer] = None
+        self._server_thread: Optional[threading.Thread] = None
+        self._running = False
 
     def push_event(self, event: Event) -> None:
         payload = json.dumps(event.to_dict(), ensure_ascii=False)
@@ -77,8 +79,10 @@ class WebAppServer:
                     with server_ref._sse_lock:
                         server_ref._sse_clients.append(q)
                     try:
-                        while True:
+                        while server_ref._running:
                             msg = q.get()
+                            if msg is None:
+                                break
                             self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
                             self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError, OSError):
@@ -130,4 +134,21 @@ class WebAppServer:
                     self.send_error(404)
 
         self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
-        threading.Thread(target=self._httpd.serve_forever, name="WebApp-Server", daemon=True).start()
+        self._running = True
+        self._server_thread = threading.Thread(target=self._httpd.serve_forever, name="WebApp-Server", daemon=True)
+        self._server_thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        if self._httpd:
+            if self._server_thread and self._server_thread.ident is not None:
+                self._httpd.shutdown()
+            with self._sse_lock:
+                for client in self._sse_clients:
+                    client.put(None)
+            self._httpd.server_close()
+            self._httpd = None
+        if self._server_thread:
+            if self._server_thread.ident is not None:
+                self._server_thread.join()
+            self._server_thread = None

@@ -24,6 +24,9 @@ class ChatTransport:
         self._send_locks: Dict[str, threading.Lock] = {}
         self._lock = threading.Lock()
         self._running = False
+        self._sockets = set()
+        self._workers = []
+        self._accept_thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
         self._running = True
@@ -33,19 +36,74 @@ class ChatTransport:
         self._server_sock.listen(16)
         self._server_sock.settimeout(1.0)
 
-        threading.Thread(target=self._accept_loop, name="TCP-Acceptor", daemon=True).start()
+        self._accept_thread = threading.Thread(target=self._accept_loop, name="TCP-Acceptor", daemon=True)
+        self._accept_thread.start()
 
     def stop(self) -> None:
-        self._running = False
         with self._lock:
+            self._running = False
             peer_ids = list(self._connections.keys())
-        for pid in peer_ids:
-            self.disconnect_peer(pid, send_bye=True)
+            sockets = list(self._sockets)
+            workers = list(self._workers)
+            connections = [(sock, self._send_locks[pid]) for pid, sock in self._connections.items()]
         if self._server_sock:
             try:
                 self._server_sock.close()
             except OSError:
                 pass
+        # BYE is best effort: a busy sender must not prevent shutdown.
+        for sock, send_lock in connections:
+            if send_lock.acquire(blocking=False):
+                try:
+                    sock.settimeout(0.2)
+                    sock.sendall(encode_tcp_packet("BYE", {}))
+                except OSError:
+                    pass
+                finally:
+                    send_lock.release()
+        # Unblock both receivers and senders before waiting for workers.
+        for sock in sockets:
+            self._close_socket(sock)
+        for pid in peer_ids:
+            self.disconnect_peer(pid)
+        if self._accept_thread:
+            if self._accept_thread.ident is not None:
+                self._accept_thread.join()
+            self._accept_thread = None
+        for worker in workers:
+            if worker is not threading.current_thread():
+                worker.join()
+        with self._lock:
+            self._workers.clear()
+            self._sockets.clear()
+        self._server_sock = None
+
+    @staticmethod
+    def _close_socket(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+    def _track_socket(self, sock: socket.socket) -> bool:
+        with self._lock:
+            if self._running:
+                self._sockets.add(sock)
+                return True
+        self._close_socket(sock)
+        return False
+
+    def _start_receiver(self, sock: socket.socket, peer_id: Optional[str], name: str, remote_ip: str = "") -> None:
+        with self._lock:
+            if not self._running:
+                return
+            worker = threading.Thread(target=self._client_recv_loop, args=(sock, peer_id, remote_ip), name=name, daemon=True)
+            worker.start()
+            self._workers.append(worker)
 
     def is_connected(self, peer_id: str) -> bool:
         with self._lock:
@@ -60,8 +118,11 @@ class ChatTransport:
         if peer.status == "offline":
             return False
 
+        sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            if not self._track_socket(sock):
+                return False
             sock.settimeout(5.0)
             sock.connect((peer.ip, peer.tcp_port))
             sock.settimeout(None)
@@ -73,18 +134,18 @@ class ChatTransport:
             )
             sock.sendall(hello_pkt)
 
-            self._register_connection(peer.peer_id, sock)
-            threading.Thread(
-                target=self._client_recv_loop,
-                args=(sock, peer.peer_id),
-                name=f"TCP-Recv-{peer.name}",
-                daemon=True,
-            ).start()
+            if not self._register_connection(peer.peer_id, sock):
+                return False
+            self._start_receiver(sock, peer.peer_id, f"TCP-Recv-{peer.name}")
             return True
         except OSError:
+            if sock:
+                self._close_socket(sock)
+            with self._lock:
+                self._sockets.discard(sock)
             return False
 
-    def disconnect_peer(self, peer_id: str, send_bye: bool = False) -> None:
+    def disconnect_peer(self, peer_id: str, send_bye: bool = False, expected_socket: Optional[socket.socket] = None) -> None:
         if send_bye:
             try:
                 self.send_packet(peer_id, "BYE", {})
@@ -93,14 +154,13 @@ class ChatTransport:
 
         sock = None
         with self._lock:
+            if expected_socket is not None and self._connections.get(peer_id) is not expected_socket:
+                return
             sock = self._connections.pop(peer_id, None)
             self._send_locks.pop(peer_id, None)
 
         if sock:
-            try:
-                sock.close()
-            except OSError:
-                pass
+            self._close_socket(sock)
             self._emit(Event("PEER_DISCONNECTED", {"peer_id": peer_id}))
 
     def send_packet(self, peer_id: str, pkt_type: str, meta: dict, binary_data: bytes = b"") -> bool:
@@ -117,36 +177,33 @@ class ChatTransport:
                 sock.sendall(raw_frame)
             return True
         except OSError:
-            self.disconnect_peer(peer_id, send_bye=False)
+            self.disconnect_peer(peer_id, send_bye=False, expected_socket=sock)
             return False
 
-    def _register_connection(self, peer_id: str, sock: socket.socket) -> None:
+    def _register_connection(self, peer_id: str, sock: socket.socket) -> bool:
         old_sock = None
         with self._lock:
+            if not self._running:
+                return False
             if peer_id in self._connections:
                 old_sock = self._connections[peer_id]
             self._connections[peer_id] = sock
             self._send_locks[peer_id] = threading.Lock()
 
         if old_sock:
-            try:
-                old_sock.close()
-            except OSError:
-                pass
+            self._close_socket(old_sock)
 
         self._emit(Event("PEER_CONNECTED", {"peer_id": peer_id}))
+        return True
 
     def _accept_loop(self) -> None:
         while self._running and self._server_sock:
             try:
                 client_sock, addr = self._server_sock.accept()
+                if not self._track_socket(client_sock):
+                    break
                 client_sock.settimeout(None)
-                threading.Thread(
-                    target=self._client_recv_loop,
-                    args=(client_sock, None, addr[0]),
-                    name=f"TCP-Incoming-{addr[0]}",
-                    daemon=True,
-                ).start()
+                self._start_receiver(client_sock, None, f"TCP-Incoming-{addr[0]}", addr[0])
             except socket.timeout:
                 continue
             except OSError:
@@ -164,7 +221,8 @@ class ChatTransport:
                     sock.close()
                     return
                 peer_id = meta["peer_id"]
-                self._register_connection(peer_id, sock)
+                if not self._register_connection(peer_id, sock):
+                    return
 
             while self._running:
                 pkt_type, meta, binary_data = recv_tcp_packet(sock)
@@ -197,12 +255,13 @@ class ChatTransport:
             pass
         finally:
             if peer_id:
-                self.disconnect_peer(peer_id, send_bye=False)
-            else:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+                self.disconnect_peer(peer_id, send_bye=False, expected_socket=sock)
+            self._close_socket(sock)
+            with self._lock:
+                self._sockets.discard(sock)
+                current = threading.current_thread()
+                if current in self._workers:
+                    self._workers.remove(current)
 
     def _emit(self, event: Event) -> None:
         if self.event_callback:

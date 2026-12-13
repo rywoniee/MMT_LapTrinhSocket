@@ -41,6 +41,7 @@ class DiscoveryService:
         self._sock: Optional[socket.socket] = None
         self._send_lock = threading.Lock()
         self._last_send_error: Optional[str] = None
+        self._threads: List[threading.Thread] = []
 
     def start(self) -> None:
         operation = "create socket"
@@ -65,9 +66,12 @@ class DiscoveryService:
             raise
 
         self._running = True
-        threading.Thread(target=self._broadcast_loop, name="UDP-Broadcaster", daemon=True).start()
-        threading.Thread(target=self._listen_loop, name="UDP-Listener", daemon=True).start()
-        threading.Thread(target=self._timeout_loop, name="UDP-TimeoutChecker", daemon=True).start()
+        for target, name in ((self._broadcast_loop, "UDP-Broadcaster"),
+                             (self._listen_loop, "UDP-Listener"),
+                             (self._timeout_loop, "UDP-TimeoutChecker")):
+            thread = threading.Thread(target=target, name=name, daemon=True)
+            thread.start()
+            self._threads.append(thread)
 
     def stop(self) -> None:
         self._running = False
@@ -78,6 +82,10 @@ class DiscoveryService:
                 sock.close()
             except OSError as exc:
                 logger.warning("UDP close for 0.0.0.0:%s failed: %s", self.udp_port, exc)
+        for thread in self._threads:
+            if thread is not threading.current_thread():
+                thread.join()
+        self._threads.clear()
 
     def set_status(self, new_status: str) -> None:
         if new_status in ("online", "away"):

@@ -24,6 +24,21 @@ class FileTransferService:
 
         self._incoming: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
+        self._stopping = threading.Event()
+        self._workers = []
+
+    def stop(self) -> None:
+        self._stopping.set()
+        with self._lock:
+            workers = list(self._workers)
+        for worker in workers:
+            if worker is not threading.current_thread():
+                worker.join()
+        with self._lock:
+            tids = list(self._incoming)
+            self._workers.clear()
+        for tid in tids:
+            self._cleanup_incomplete(tid, "Ứng dụng đang tắt.")
 
     def send_file_async(self, peer_id: str, file_path: str) -> Optional[str]:
         """Khởi chạy luồng gửi file riêng biệt, trả về transfer_id."""
@@ -35,12 +50,17 @@ class FileTransferService:
         filename = os.path.basename(file_path)
         file_size = os.path.getsize(file_path)
 
-        threading.Thread(
+        worker = threading.Thread(
             target=self._send_worker,
             args=(transfer_id, peer_id, file_path, filename, file_size),
             name=f"FileSender-{filename}",
             daemon=True,
-        ).start()
+        )
+        with self._lock:
+            if self._stopping.is_set():
+                return None
+            worker.start()
+            self._workers.append(worker)
         return transfer_id
 
     def _send_worker(
@@ -75,6 +95,8 @@ class FileTransferService:
         try:
             with open(file_path, "rb") as f:
                 while True:
+                    if self._stopping.is_set():
+                        raise ConnectionError("Ứng dụng đang tắt.")
                     chunk = f.read(CHUNK_SIZE)
                     if not chunk:
                         break
