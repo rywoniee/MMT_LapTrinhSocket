@@ -3,6 +3,7 @@ import socket
 import threading
 import time
 
+from copy import deepcopy
 from typing import Callable, Dict, List, Optional
 from models import Event, Peer
 from protocol import decode_udp_presence, encode_udp_presence
@@ -16,6 +17,7 @@ class DiscoveryService:
         my_tcp_port: int,
         udp_port: int = 9999,
         event_callback: Optional[Callable[[Event], None]] = None,
+        peer_timeout: float = 10.0,
     ):
         self.my_peer_id = my_peer_id
         self.my_name = my_name
@@ -23,9 +25,12 @@ class DiscoveryService:
         self.udp_port = udp_port
         self.status = "online"
         self.event_callback = event_callback
+        self.peer_timeout = peer_timeout
 
         self._peers: Dict[str, Peer] = {}
         self._lock = threading.Lock()
+        # Keep transition notifications ordered without holding the peer lock in callbacks.
+        self._transition_lock = threading.RLock()
         self._running = False
         self._sock: Optional[socket.socket] = None
 
@@ -72,11 +77,11 @@ class DiscoveryService:
 
     def get_peers(self) -> List[Peer]:
         with self._lock:
-            return list(self._peers.values())
+            return [deepcopy(peer) for peer in self._peers.values() if peer.status != "offline"]
 
     def get_peer(self, peer_id: str) -> Optional[Peer]:
         with self._lock:
-            return self._peers.get(peer_id)
+            return deepcopy(self._peers.get(peer_id))
 
     def mark_peer_connected(self, peer_id: str, is_connected: bool) -> None:
         with self._lock:
@@ -113,16 +118,18 @@ class DiscoveryService:
             except OSError:
                 break
 
-            parsed = decode_udp_presence(data)
-            if not parsed or parsed["peer_id"] == self.my_peer_id:
-                continue
+            self._handle_presence(data, addr[0])
 
-            sender_ip = addr[0]
-            pid = parsed["peer_id"]
-            now = time.time()
-            emit_event: Optional[Event] = None
+    def _handle_presence(self, data: bytes, sender_ip: str) -> None:
+        parsed = decode_udp_presence(data)
+        if not parsed or parsed["peer_id"] == self.my_peer_id:
+            return
 
+        pid = parsed["peer_id"]
+        emit_event: Optional[Event] = None
+        with self._transition_lock:
             with self._lock:
+                now = time.monotonic()
                 existing = self._peers.get(pid)
                 if existing is None:
                     peer = Peer(
@@ -154,11 +161,15 @@ class DiscoveryService:
     def _timeout_loop(self) -> None:
         while self._running:
             time.sleep(1.0)
-            now = time.time()
-            offline_events: List[Event] = []
+            self._expire_peers()
+
+    def _expire_peers(self) -> None:
+        offline_events: List[Event] = []
+        with self._transition_lock:
             with self._lock:
+                now = time.monotonic()
                 for peer in self._peers.values():
-                    if peer.status != "offline" and (now - peer.last_seen) > 10.0:
+                    if peer.status != "offline" and (now - peer.last_seen) >= self.peer_timeout:
                         peer.status = "offline"
                         peer.connected = False
                         offline_events.append(Event("PEER_OFFLINE", {"peer": peer.to_dict()}))

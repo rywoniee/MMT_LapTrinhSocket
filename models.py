@@ -11,7 +11,7 @@ class Peer:
     ip: str
     tcp_port: int
     status: str = "online"          # "online" | "away" | "offline"
-    last_seen: float = field(default_factory=time.time)
+    last_seen: float = field(default_factory=time.monotonic)
     connected: bool = False
     unread_count: int = 0
 
