@@ -73,7 +73,11 @@ class ChatTransport:
             )
             sock.sendall(hello_pkt)
 
-            self._register_connection(peer.peer_id, sock)
+            # Truyền thêm is_outgoing=True để báo đây là kết nối chủ động đi
+            if not self._register_connection(peer.peer_id, sock, is_outgoing=True):
+                # Bị từ chối vì đối tác (có ID lớn hơn) đã/đang mở kết nối tới mình
+                return True
+
             threading.Thread(
                 target=self._client_recv_loop,
                 args=(sock, peer.peer_id),
@@ -84,17 +88,29 @@ class ChatTransport:
         except OSError:
             return False
 
-    def disconnect_peer(self, peer_id: str, send_bye: bool = False) -> None:
-        if send_bye:
+    def disconnect_peer(
+        self,
+        peer_id: str,
+        send_bye: bool = False,
+        expected_sock: Optional[socket.socket] = None,
+    ) -> None:
+        sock = None
+        send_lock = None
+        with self._lock:
+            current_sock = self._connections.get(peer_id)
+            # Nếu socket hiện tại đã được thay bằng kết nối mới hợp lệ thì không ngắt nhầm
+            if expected_sock is not None and current_sock is not expected_sock:
+                return
+            sock = self._connections.pop(peer_id, None)
+            send_lock = self._send_locks.pop(peer_id, None)
+
+        if send_bye and sock and send_lock:
             try:
-                self.send_packet(peer_id, "BYE", {})
+                raw_frame = encode_tcp_packet("BYE", {})
+                with send_lock:
+                    sock.sendall(raw_frame)
             except Exception:
                 pass
-
-        sock = None
-        with self._lock:
-            sock = self._connections.pop(peer_id, None)
-            self._send_locks.pop(peer_id, None)
 
         if sock:
             try:
@@ -120,22 +136,36 @@ class ChatTransport:
             self.disconnect_peer(peer_id, send_bye=False)
             return False
 
-    def _register_connection(self, peer_id: str, sock: socket.socket) -> None:
-        old_sock = None
-        with self._lock:
-            if peer_id in self._connections:
-                old_sock = self._connections[peer_id]
-            self._connections[peer_id] = sock
-            self._send_locks[peer_id] = threading.Lock()
-
-        if old_sock:
-            try:
-                old_sock.close()
-            except OSError:
-                pass
-
-        self._emit(Event("PEER_CONNECTED", {"peer_id": peer_id}))
-
+    def _register_connection(
+            self, peer_id: str, sock: socket.socket, is_outgoing: bool
+        ) -> bool:
+            with self._lock:
+                existing_sock = self._connections.get(peer_id)
+                if existing_sock is not None:
+                    # Quy tắc phân xử: Chỉ giữ kết nối do bên có peer_id lớn hơn chủ động tạo
+                    keep_new = (
+                        (self.my_peer_id > peer_id)
+                        if is_outgoing
+                        else (peer_id > self.my_peer_id)
+                    )
+                    if not keep_new:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                        return False
+    
+                    try:
+                        existing_sock.close()
+                    except OSError:
+                        pass
+    
+                self._connections[peer_id] = sock
+                self._send_locks[peer_id] = threading.Lock()
+    
+            self._emit(Event("PEER_CONNECTED", {"peer_id": peer_id}))
+            return True
+    
     def _accept_loop(self) -> None:
         while self._running and self._server_sock:
             try:
@@ -164,7 +194,9 @@ class ChatTransport:
                     sock.close()
                     return
                 peer_id = meta["peer_id"]
-                self._register_connection(peer_id, sock)
+                # Truyền is_outgoing=False vì đây là kết nối chiều đến
+                if not self._register_connection(peer_id, sock, is_outgoing=False):
+                    return
 
             while self._running:
                 pkt_type, meta, binary_data = recv_tcp_packet(sock)
@@ -193,11 +225,13 @@ class ChatTransport:
                             },
                         )
                     )
-        except (ConnectionError, ProtocolError, OSError):
+        except ConnectionError:
             pass
+        except Exception as exc:
+            print(f"[!] Lỗi luồng nhận từ peer {peer_id}: {exc}")
         finally:
             if peer_id:
-                self.disconnect_peer(peer_id, send_bye=False)
+                self.disconnect_peer(peer_id, send_bye=False, expected_sock=sock)
             else:
                 try:
                     sock.close()

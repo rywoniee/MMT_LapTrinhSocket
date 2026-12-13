@@ -54,6 +54,7 @@ class P2PApplication:
                 "send_message": self.send_message,
                 "send_file": self.send_file,
                 "set_status": self.set_status,
+                "leave_chat": self.leave_chat,
             },
         )
 
@@ -98,6 +99,7 @@ class P2PApplication:
             self.file_service.handle_file_packet(
                 p["peer_id"], p["pkt_type"], p["meta"], p["binary_data"]
             )
+            return  # Không đẩy dữ liệu nhị phân thô lên SSE
 
         elif etype == "FILE_PROGRESS":
             tid = p["transfer_id"]
@@ -183,7 +185,7 @@ class P2PApplication:
         return {"ok": True}
 
     def send_file(self, peer_id: str, temp_file_path: str) -> Dict[str, Any]:
-        tid = self.file_service.send_file_async(peer_id, temp_file_path)
+        tid = self.file_service.send_file_async(peer_id, temp_file_path, cleanup_after=True)
         return {"ok": tid is not None, "transfer_id": tid}
 
     def set_status(self, status: str) -> Dict[str, Any]:
@@ -206,6 +208,15 @@ class P2PApplication:
     @staticmethod
     def _now_str() -> str:
         return datetime.datetime.now().strftime("%H:%M:%S")
+
+    def leave_chat(self, peer_id: str) -> Dict[str, Any]:
+        if self.transport.is_connected(peer_id):
+            self.transport.disconnect_peer(peer_id, send_bye=True)
+        with self._state_lock:
+            if self.active_peer_id == peer_id:
+                self.active_peer_id = None
+        self.web_app.push_event(Event("CHAT_LEFT", {"peer_id": peer_id}))
+        return {"ok": True}
 
 
 if __name__ == "__main__":
