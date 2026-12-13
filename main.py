@@ -187,6 +187,8 @@ class P2PApplication:
         return {"ok": tid is not None, "transfer_id": tid}
 
     def set_status(self, status: str) -> Dict[str, Any]:
+        if status not in ("online", "away"):
+            return {"ok": False, "error": "Trạng thái không hợp lệ. Chỉ chấp nhận online hoặc away."}
         self.discovery.set_status(status)
         self.web_app.push_event(Event("STATUS_CHANGED", {"status": status}))
         return {"ok": True}

@@ -18,15 +18,22 @@ def encode_udp_presence(peer_id: str, name: str, tcp_port: int, status: str) -> 
 
 def decode_udp_presence(data: bytes) -> Optional[Dict[str, Any]]:
     try:
-        text = data.decode("utf-8").strip()
+        text = data.decode("utf-8")
         parts = text.split("|")
         if len(parts) != 5 or parts[0] != "HELLO":
+            return None
+        if not parts[1].strip() or not parts[2].strip():
+            return None
+        tcp_port = int(parts[3])
+        if not 1 <= tcp_port <= 65535:
+            return None
+        if parts[4] not in ("online", "away"):
             return None
         return {
             "peer_id": parts[1],
             "name": parts[2],
-            "tcp_port": int(parts[3]),
-            "status": parts[4] if parts[4] in ("online", "away") else "online",
+            "tcp_port": tcp_port,
+            "status": parts[4],
         }
     except Exception:
         return None
