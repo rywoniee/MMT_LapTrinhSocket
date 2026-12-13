@@ -1,4 +1,5 @@
 # discovery.py
+import logging
 import socket
 import threading
 import time
@@ -7,6 +8,9 @@ from copy import deepcopy
 from typing import Callable, Dict, List, Optional
 from models import Event, Peer
 from protocol import decode_udp_presence, encode_udp_presence
+
+
+logger = logging.getLogger(__name__)
 
 
 class DiscoveryService:
@@ -18,11 +22,13 @@ class DiscoveryService:
         udp_port: int = 9999,
         event_callback: Optional[Callable[[Event], None]] = None,
         peer_timeout: float = 10.0,
+        bcast: str = "255.255.255.255",
     ):
         self.my_peer_id = my_peer_id
         self.my_name = my_name
         self.my_tcp_port = my_tcp_port
         self.udp_port = udp_port
+        self.bcast = bcast
         self.status = "online"
         self.event_callback = event_callback
         self.peer_timeout = peer_timeout
@@ -33,31 +39,45 @@ class DiscoveryService:
         self._transition_lock = threading.RLock()
         self._running = False
         self._sock: Optional[socket.socket] = None
+        self._send_lock = threading.Lock()
+        self._last_send_error: Optional[str] = None
 
     def start(self) -> None:
-        self._running = True
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if hasattr(socket, "SO_REUSEPORT"):
-            try:
-                self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-            except OSError:
-                pass
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        self._sock.bind(("", self.udp_port))
-        self._sock.settimeout(1.0)
+        operation = "create socket"
+        try:
+            self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            operation = "set SO_REUSEADDR"
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                try:
+                    self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                except OSError as exc:
+                    logger.warning("UDP set SO_REUSEPORT for 0.0.0.0:%s failed: %s", self.udp_port, exc)
+            operation = "set SO_BROADCAST"
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            operation = "bind"
+            self._sock.bind(("", self.udp_port))
+            operation = "set receive timeout"
+            self._sock.settimeout(1.0)
+        except OSError as exc:
+            logger.error("UDP startup %s for 0.0.0.0:%s failed: %s", operation, self.udp_port, exc)
+            self.stop()
+            raise
 
+        self._running = True
         threading.Thread(target=self._broadcast_loop, name="UDP-Broadcaster", daemon=True).start()
         threading.Thread(target=self._listen_loop, name="UDP-Listener", daemon=True).start()
         threading.Thread(target=self._timeout_loop, name="UDP-TimeoutChecker", daemon=True).start()
 
     def stop(self) -> None:
         self._running = False
-        if self._sock:
+        sock = self._sock
+        self._sock = None
+        if sock:
             try:
-                self._sock.close()
-            except OSError:
-                pass
+                sock.close()
+            except OSError as exc:
+                logger.warning("UDP close for 0.0.0.0:%s failed: %s", self.udp_port, exc)
 
     def set_status(self, new_status: str) -> None:
         if new_status in ("online", "away"):
@@ -65,15 +85,23 @@ class DiscoveryService:
             self.broadcast_now()
 
     def broadcast_now(self) -> None:
-        if not self._sock:
-            return
-        packet = encode_udp_presence(self.my_peer_id, self.my_name, self.my_tcp_port, self.status)
-        # Gửi tới cả mạng LAN broadcast và loopback broadcast (hỗ trợ test offline 1 máy)
-        for target_ip in ("255.255.255.255", "127.255.255.255"):
+        with self._send_lock:
+            sock = self._sock
+            if not sock:
+                return
+            packet = encode_udp_presence(self.my_peer_id, self.my_name, self.my_tcp_port, self.status)
             try:
-                self._sock.sendto(packet, (target_ip, self.udp_port))
-            except OSError:
-                pass
+                sock.sendto(packet, (self.bcast, self.udp_port))
+            except OSError as exc:
+                if self._sock is not sock:
+                    return
+                error = str(exc)
+                # Report a repeated failure once until the socket sends successfully again.
+                if error != self._last_send_error:
+                    logger.warning("UDP send to %s:%s failed: %s", self.bcast, self.udp_port, exc)
+                    self._last_send_error = error
+            else:
+                self._last_send_error = None
 
     def get_peers(self) -> List[Peer]:
         with self._lock:
@@ -110,12 +138,15 @@ class DiscoveryService:
             time.sleep(3.0)
 
     def _listen_loop(self) -> None:
-        while self._running and self._sock:
+        sock = self._sock
+        while self._running and sock:
             try:
-                data, addr = self._sock.recvfrom(1024)
+                data, addr = sock.recvfrom(1024)
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as exc:
+                if self._running:
+                    logger.error("UDP receive on 0.0.0.0:%s failed: %s", self.udp_port, exc)
                 break
 
             self._handle_presence(data, addr[0])
@@ -144,7 +175,12 @@ class DiscoveryService:
                     emit_event = Event("PEER_ONLINE", {"peer": peer.to_dict()})
                 else:
                     was_offline = existing.status == "offline"
-                    status_changed = existing.status != parsed["status"] or existing.ip != sender_ip
+                    details_changed = (
+                        existing.name != parsed["name"]
+                        or existing.ip != sender_ip
+                        or existing.tcp_port != parsed["tcp_port"]
+                        or existing.status != parsed["status"]
+                    )
                     existing.name = parsed["name"]
                     existing.ip = sender_ip
                     existing.tcp_port = parsed["tcp_port"]
@@ -152,7 +188,7 @@ class DiscoveryService:
                     existing.last_seen = now
                     if was_offline:
                         emit_event = Event("PEER_ONLINE", {"peer": existing.to_dict()})
-                    elif status_changed:
+                    elif details_changed:
                         emit_event = Event("PEER_UPDATED", {"peer": existing.to_dict()})
 
             if emit_event:

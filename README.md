@@ -12,3 +12,42 @@ python main.py --name user_name --port 5001 --web-port 8001
 You can change the port and the web-port to suit to your needs:
 - port: the port that listening TCP
 - web-port: web interface portal
+
+UDP discovery sends one presence announcement every 3 seconds to
+`255.255.255.255:9999` by default. Refreshing peers or changing status sends an
+immediate announcement to the same destination. Use `--udp-port` to change the
+shared discovery port and `--bcast` to choose a single IPv4 destination.
+
+LAN mode (default destination):
+
+```bash
+python main.py --name Quan --port 5001
+```
+
+Single-computer testing (use different TCP and web ports for each instance):
+
+```bash
+python main.py --name Quan --port 5001 --web-port 8001 --bcast 127.255.255.255
+python main.py --name Minh --port 5002 --web-port 8002 --bcast 127.255.255.255
+```
+
+Subnet broadcast override:
+
+```bash
+python main.py --name Quan --port 5001 --bcast 192.168.1.255
+```
+
+`--bcast` must be a syntactically valid IPv4 address. Choose the broadcast address
+for your subnet mask; it does not have to end in `.255`. Loopback broadcast
+delivery depends on the operating system and socket configuration and may not
+reach other local instances. No additional destinations are tried automatically.
+
+Socket failures are reported on stderr with the operation, address, and OS error.
+Repeated identical send failures are reported once until a send succeeds; later
+announcements continue to retry the configured destination.
+
+Run the automated tests (mocked sockets; no LAN peers required):
+
+```bash
+python -m unittest discover -s tests -v
+```

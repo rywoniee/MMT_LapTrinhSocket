@@ -78,7 +78,8 @@ class PresencePacketTests(unittest.TestCase):
             OSError("Socket closed"),
         ]
 
-        discovery._listen_loop()
+        with self.assertLogs("discovery", level="ERROR"):
+            discovery._listen_loop()
 
         self.assertEqual(len(discovery.get_peers()), 1)
         peer = discovery.get_peer("abc123")

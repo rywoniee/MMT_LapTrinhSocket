@@ -1,6 +1,7 @@
 # main.py
 import argparse
 import datetime
+import ipaddress
 import threading
 import time
 import uuid
@@ -13,7 +14,7 @@ from web_app import WebAppServer
 
 
 class P2PApplication:
-    def __init__(self, name: str, tcp_port: int, udp_port: int, web_port: int):
+    def __init__(self, name: str, tcp_port: int, udp_port: int, web_port: int, bcast: str = "255.255.255.255"):
         self.peer_id = uuid.uuid4().hex[:8]
         self.name = name
         self.tcp_port = tcp_port
@@ -32,6 +33,7 @@ class P2PApplication:
             my_tcp_port=self.tcp_port,
             udp_port=self.udp_port,
             event_callback=self.route_event,
+            bcast=bcast,
         )
         self.transport = ChatTransport(
             my_peer_id=self.peer_id,
@@ -59,7 +61,11 @@ class P2PApplication:
 
     def start(self) -> None:
         self.transport.start()
-        self.discovery.start()
+        try:
+            self.discovery.start()
+        except OSError:
+            self.transport.stop()
+            raise
         self.web_app.start()
         print(f"[*] Peer '{self.name}' (ID: {self.peer_id}) đã khởi động:")
         print(f"    - TCP Socket : 0.0.0.0:{self.tcp_port}")
@@ -210,15 +216,23 @@ class P2PApplication:
         return datetime.datetime.now().strftime("%H:%M:%S")
 
 
-if __name__ == "__main__":
+def _ipv4_address(value: str) -> str:
+    try:
+        return str(ipaddress.IPv4Address(value))
+    except ipaddress.AddressValueError:
+        raise argparse.ArgumentTypeError(f"Invalid IPv4 broadcast address: {value!r}")
+
+
+def main(argv: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="LAN P2P Chat & File Sharing")
     parser.add_argument("--name", required=True, help="Tên hiển thị của người dùng")
     parser.add_argument("--port", type=int, default=5001, help="Cổng lắng nghe TCP")
     parser.add_argument("--udp-port", type=int, default=9999, help="Cổng UDP Broadcast")
     parser.add_argument("--web-port", type=int, default=8001, help="Cổng giao diện Web")
-    args = parser.parse_args()
+    parser.add_argument("--bcast", type=_ipv4_address, default="255.255.255.255", help="Địa chỉ IPv4 đích UDP Broadcast")
+    args = parser.parse_args(argv)
 
-    app = P2PApplication(name=args.name, tcp_port=args.port, udp_port=args.udp_port, web_port=args.web_port)
+    app = P2PApplication(name=args.name, tcp_port=args.port, udp_port=args.udp_port, web_port=args.web_port, bcast=args.bcast)
     app.start()
     try:
         while True:
@@ -226,3 +240,7 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\n[*] Đang tắt ứng dụng...")
         app.stop()
+
+
+if __name__ == "__main__":
+    main()

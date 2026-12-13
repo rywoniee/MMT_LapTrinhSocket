@@ -1,11 +1,14 @@
+import contextlib
+import io
+import socket
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from discovery import DiscoveryService
-from main import P2PApplication
+from main import P2PApplication, main
 from models import Event
 from protocol import encode_udp_presence
 
@@ -89,6 +92,50 @@ class DiscoveryTests(unittest.TestCase):
             self.announce()
         self.announce(status="away")
         self.assertEqual(self.event_types(), ["PEER_ONLINE", "PEER_UPDATED"])
+
+    def test_unchanged_announcement_only_refreshes_last_seen(self):
+        self.announce()
+        original = self.discovery.get_peer("minh").to_dict()
+        self.events.clear()
+        self.clock.return_value = 103.0
+
+        self.announce()
+
+        self.assertEqual(self.discovery.get_peer("minh").to_dict(), {**original, "last_seen": 103.0})
+        self.assertEqual(self.events, [])
+
+    def test_each_visible_detail_change_emits_one_update(self):
+        for changes, expected in (
+            ({"name": "Minh Nguyen"}, {"name": "Minh Nguyen"}),
+            ({"port": 6002}, {"tcp_port": 6002}),
+            ({"ip": "192.168.1.2"}, {"ip": "192.168.1.2"}),
+            ({"status": "away"}, {"status": "away"}),
+        ):
+            with self.subTest(changes=changes):
+                self.announce()
+                self.discovery.increment_unread("minh")
+                self.discovery.mark_peer_connected("minh", True)
+                original = self.discovery.get_peer("minh").to_dict()
+                self.events.clear()
+                self.clock.return_value += 1.0
+
+                self.announce(**changes)
+
+                peer = self.discovery.get_peer("minh").to_dict()
+                self.assertEqual(peer, {**original, **expected, "last_seen": self.clock.return_value})
+                self.assertEqual(self.event_types(), ["PEER_UPDATED"])
+                self.assertEqual(self.events[0].payload, {"peer": peer})
+
+    def test_multiple_changes_emit_one_update(self):
+        self.announce()
+        self.events.clear()
+
+        self.announce(name="Renamed", port=6002, ip="192.168.1.2", status="away")
+
+        self.assertEqual(self.event_types(), ["PEER_UPDATED"])
+        peer = self.events[0].payload["peer"]
+        self.assertEqual((peer["name"], peer["tcp_port"], peer["ip"], peer["status"]),
+                         ("Renamed", 6002, "192.168.1.2", "away"))
 
     def test_returning_peer_restores_announced_status_and_details(self):
         for status in ("online", "away"):
@@ -238,6 +285,13 @@ class DiscoveryTests(unittest.TestCase):
             list(pool.map(lambda _: self.announce(), range(12)))
         self.assertEqual(self.event_types(), ["PEER_ONLINE"])
 
+    def test_concurrent_detail_changes_emit_one_update(self):
+        self.announce()
+        self.events.clear()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: self.announce(name="Renamed", port=6002), range(12)))
+        self.assertEqual(self.event_types(), ["PEER_UPDATED"])
+
     def test_concurrent_announcement_and_timeout_leave_peer_fresh(self):
         self.announce()
         self.clock.return_value = 110.0
@@ -257,6 +311,40 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class ApplicationPeerTests(unittest.TestCase):
+    def test_live_peer_update_preserves_history_unread_and_selection(self):
+        with patch("main.FileTransferService"), patch("main.WebAppServer"), patch("main.ChatTransport"):
+            app = P2PApplication("Local", 5001, 9999, 8001)
+        app.discovery._handle_presence(encode_udp_presence("minh", "Minh", 5002, "online"), "127.0.0.2")
+        app.route_event(Event("MSG_RECEIVED", {"peer_id": "minh", "text": "Hello"}))
+        history = deepcopy(app.get_state()["messages"]["minh"])
+        app.active_peer_id = "minh"
+        app.discovery.mark_peer_connected("minh", True)
+        app.web_app.push_event.reset_mock()
+
+        app.discovery._handle_presence(encode_udp_presence("minh", "Renamed", 6002, "away"), "192.168.1.2")
+
+        state = app.get_state()
+        self.assertEqual(state["messages"]["minh"], history)
+        self.assertEqual(state["active_peer_id"], "minh")
+        self.assertEqual(state["peers"][0]["unread_count"], 1)
+        self.assertTrue(state["peers"][0]["connected"])
+        app.web_app.push_event.assert_called_once()
+        self.assertEqual(app.web_app.push_event.call_args.args[0].type, "PEER_UPDATED")
+
+    def test_discovery_startup_failure_closes_udp_and_stops_tcp(self):
+        with patch("main.FileTransferService"), patch("main.WebAppServer"), patch("main.ChatTransport"):
+            app = P2PApplication("Local", 5001, 9999, 8001)
+        with patch("discovery.socket.socket") as create_socket, patch("discovery.threading.Thread") as thread:
+            create_socket.return_value.bind.side_effect = OSError("Address already in use")
+            with self.assertLogs("discovery", level="ERROR") as logs, self.assertRaises(OSError):
+                app.start()
+        self.assertIn("bind", logs.output[0])
+        create_socket.return_value.close.assert_called_once_with()
+        app.transport.start.assert_called_once_with()
+        app.transport.stop.assert_called_once_with()
+        app.web_app.start.assert_not_called()
+        thread.assert_not_called()
+
     def test_history_unread_and_selection_survive_expiration_and_return(self):
         with patch("main.FileTransferService"), patch("main.WebAppServer"), patch("main.ChatTransport"):
             app = P2PApplication("Local", 5001, 9999, 8001)
@@ -288,6 +376,208 @@ class ApplicationPeerTests(unittest.TestCase):
             app.transport.connect_to_peer.assert_called_once()
             app.discovery.mark_peer_connected("minh", True)
             self.assertTrue(app.get_state()["peers"][0]["connected"])
+
+
+class BroadcastTests(unittest.TestCase):
+    def test_default_destination(self):
+        discovery = DiscoveryService("local", "Local", 5001)
+        discovery._sock = Mock()
+
+        discovery.broadcast_now()
+
+        discovery._sock.sendto.assert_called_once_with(
+            encode_udp_presence("local", "Local", 5001, "online"), ("255.255.255.255", 9999)
+        )
+
+    def test_immediate_status_and_periodic_announcements_use_one_destination(self):
+        for destination in ("127.255.255.255", "192.168.1.255", "192.168.1.127"):
+            with self.subTest(destination=destination):
+                discovery = DiscoveryService("local", "Local", 5001, udp_port=9998, bcast=destination)
+                discovery._sock = Mock()
+                discovery._running = True
+
+                discovery.broadcast_now()
+                discovery.set_status("away")
+                with patch("discovery.time.sleep", side_effect=lambda _: setattr(discovery, "_running", False)) as sleep:
+                    discovery._broadcast_loop()
+
+                sleep.assert_called_once_with(3.0)
+                online = encode_udp_presence("local", "Local", 5001, "online")
+                away = encode_udp_presence("local", "Local", 5001, "away")
+                self.assertEqual(discovery._sock.sendto.call_args_list, [
+                    call(online, (destination, 9998)), call(away, (destination, 9998)), call(away, (destination, 9998))
+                ])
+
+    def test_send_failure_is_deduplicated_and_broadcaster_recovers(self):
+        discovery = DiscoveryService("local", "Local", 5001, bcast="192.168.1.255")
+        discovery._sock = Mock()
+        error = OSError(10051, "Network is unreachable")
+        discovery._sock.sendto.side_effect = [error, error, None, error, None]
+        discovery._running = True
+
+        def poll(_):
+            if discovery._sock.sendto.call_count == 5:
+                discovery._running = False
+
+        with self.assertLogs("discovery", level="WARNING") as logs, patch("discovery.time.sleep", side_effect=poll):
+            discovery._broadcast_loop()
+
+        self.assertEqual(discovery._sock.sendto.call_count, 5)
+        self.assertEqual(len(logs.output), 2)
+        for message in logs.output:
+            self.assertIn("send", message)
+            self.assertIn("192.168.1.255:9999", message)
+            self.assertIn(str(error), message)
+
+    def test_send_during_shutdown_is_quiet(self):
+        discovery = DiscoveryService("local", "Local", 5001)
+        sock = Mock()
+        discovery._sock = sock
+        discovery._running = True
+
+        def close_during_send(*_):
+            discovery.stop()
+            raise OSError("Socket closed")
+
+        sock.sendto.side_effect = close_during_send
+        with self.assertNoLogs("discovery"):
+            discovery.broadcast_now()
+            discovery.broadcast_now()
+            discovery.stop()
+        sock.close.assert_called_once_with()
+        sock.sendto.assert_called_once()
+
+
+class DiscoverySocketTests(unittest.TestCase):
+    def test_timeouts_and_shutdown_are_quiet_and_listener_still_handles_packets(self):
+        events = []
+        discovery = DiscoveryService("local", "Local", 5001, event_callback=events.append)
+        sock = Mock()
+        discovery._sock = sock
+        discovery._running = True
+
+        def receive(_):
+            if sock.recvfrom.call_count == 1:
+                raise socket.timeout()
+            if sock.recvfrom.call_count == 2:
+                return encode_udp_presence("minh", "Minh", 5002, "online"), ("127.0.0.2", 9999)
+            discovery.stop()
+            raise OSError("Socket closed")
+
+        sock.recvfrom.side_effect = receive
+        with self.assertNoLogs("discovery"):
+            discovery._listen_loop()
+        self.assertEqual([event.type for event in events], ["PEER_ONLINE"])
+        self.assertEqual(sock.recvfrom.call_count, 3)
+        sock.close.assert_called_once_with()
+
+    def test_unexpected_receive_error_is_reported(self):
+        discovery = DiscoveryService("local", "Local", 5001)
+        discovery._sock = Mock()
+        discovery._running = True
+        error = OSError(10050, "Network is down")
+        discovery._sock.recvfrom.side_effect = error
+
+        with self.assertLogs("discovery", level="ERROR") as logs:
+            discovery._listen_loop()
+
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("receive", logs.output[0])
+        self.assertIn("0.0.0.0:9999", logs.output[0])
+        self.assertIn(str(error), logs.output[0])
+
+    def test_fatal_startup_failures_report_operation_and_release_socket(self):
+        for operation in ("create socket", "set SO_REUSEADDR", "set SO_BROADCAST", "bind", "set receive timeout"):
+            with self.subTest(operation=operation):
+                discovery = DiscoveryService("local", "Local", 5001)
+                error = OSError(10013, "Permission denied")
+                with patch("discovery.socket.socket") as create_socket, patch("discovery.threading.Thread") as thread:
+                    sock = create_socket.return_value
+                    if operation == "create socket":
+                        create_socket.side_effect = error
+                    elif operation.startswith("set SO_"):
+                        option = getattr(socket, operation.removeprefix("set "))
+
+                        def set_option(level, name, value):
+                            if name == option:
+                                raise error
+
+                        sock.setsockopt.side_effect = set_option
+                    elif operation == "bind":
+                        sock.bind.side_effect = error
+                    else:
+                        sock.settimeout.side_effect = error
+
+                    with self.assertLogs("discovery", level="ERROR") as logs, self.assertRaises(OSError) as raised:
+                        discovery.start()
+
+                    self.assertIs(raised.exception, error)
+                    self.assertEqual(len(logs.output), 1)
+                    self.assertIn(operation, logs.output[0])
+                    self.assertIn("0.0.0.0:9999", logs.output[0])
+                    self.assertIn(str(error), logs.output[0])
+                    if operation == "create socket":
+                        sock.close.assert_not_called()
+                    else:
+                        sock.close.assert_called_once_with()
+                    self.assertIsNone(discovery._sock)
+                    self.assertFalse(discovery._running)
+                    thread.assert_not_called()
+
+    def test_optional_reuseport_failure_is_reported_and_startup_continues(self):
+        discovery = DiscoveryService("local", "Local", 5001)
+        with patch("discovery.socket.SO_REUSEPORT", 12345, create=True), patch("discovery.socket.socket") as create_socket, \
+                patch("discovery.threading.Thread"):
+            sock = create_socket.return_value
+
+            def set_option(level, option, value):
+                if option == 12345:
+                    raise OSError("Option not supported")
+
+            sock.setsockopt.side_effect = set_option
+            with self.assertLogs("discovery", level="WARNING") as logs:
+                discovery.start()
+            self.assertIn("SO_REUSEPORT", logs.output[0])
+            self.assertIn("0.0.0.0:9999", logs.output[0])
+            self.assertIn("Option not supported", logs.output[0])
+            self.assertTrue(discovery._running)
+            sock.setsockopt.assert_any_call(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.bind.assert_called_once_with(("", 9999))
+            sock.settimeout.assert_called_once_with(1.0)
+            discovery.stop()
+            sock.close.assert_called_once_with()
+
+
+class BroadcastArgumentTests(unittest.TestCase):
+    def test_cli_destination_reaches_discovery(self):
+        for destination in (None, "127.255.255.255", "192.168.1.255", "192.168.1.127"):
+            with self.subTest(destination=destination):
+                argv = ["--name", "Quan", "--port", "5001"]
+                if destination:
+                    argv.extend(["--bcast", destination])
+                with patch("main.FileTransferService"), patch("main.WebAppServer"), patch("main.ChatTransport"), \
+                        patch("main.DiscoveryService") as discovery, patch("main.time.sleep", side_effect=KeyboardInterrupt), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    main(argv)
+                self.assertEqual(discovery.call_args.kwargs["bcast"], destination or "255.255.255.255")
+                self.assertEqual(discovery.call_args.kwargs["udp_port"], 9999)
+
+    def test_application_constructor_defaults_remain_compatible(self):
+        with patch("main.FileTransferService"), patch("main.WebAppServer"), patch("main.ChatTransport"):
+            app = P2PApplication("Local", 5001, 9999, 8001)
+        self.assertEqual(app.discovery.bcast, "255.255.255.255")
+
+    def test_invalid_ipv4_arguments_fail_before_startup(self):
+        for value in ("bad", "256.1.2.3", "127.1", "::1", "192.168.1.255/24", "", "192.168.1.255 "):
+            with self.subTest(value=value):
+                stderr = io.StringIO()
+                with patch("main.P2PApplication") as application, contextlib.redirect_stderr(stderr):
+                    with self.assertRaises(SystemExit) as raised:
+                        main(["--name", "Quan", "--bcast", value])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("--bcast", stderr.getvalue())
+                self.assertIn("Invalid IPv4 broadcast address", stderr.getvalue())
+                application.assert_not_called()
 
 
 if __name__ == "__main__":
