@@ -30,7 +30,7 @@ python main.py --name Quan --port 5001 --ui cli --bcast 127.255.255.255
 ```
 
 The terminal shows configured ports and peer/message events. Its commands are
-`/help`, `/list`, `/chat <name|number>`, `/leave`, `/status online`, `/status away`,
+`/help`, `/list`, `/chat <name|number>`, `/send <file_path>`, `/leave`, `/status online`, `/status away`,
 and `/quit`; Ctrl+C or EOF also
 shuts down services and exits. `/list` shows numbered available peers (including
 away peers) with names, IP addresses, and statuses. Numbers keep their peer IDs
@@ -49,8 +49,15 @@ running. Select a peer again with `/chat` to reconnect. `/leave`,
 `/list` and `/help` take no arguments; `/status` accepts
 exactly one of `online` or `away`. Peer arrivals, departures, and status changes
 produce notifications; unchanged periodic announcements stay quiet. Blank input
-is ignored. File commands are not available in the terminal; the web interface
-retains its existing features. Background output
+is ignored. `/send` sends a regular file to the selected peer in the background.
+The entire argument is one path, relative to the working directory or absolute;
+spaces, Windows backslashes, and matching surrounding single or double quotes
+are supported. For example: `/send "D:\Course Files\slides.pdf"`.
+Switching chats does not change an existing transfer's destination. CLI source
+files are kept; only temporary web uploads opt into cleanup. Progress is shown
+at percentage milestones for each file and peer. Sending completes when the
+final packet is sent to the socket; the protocol has no receiver acknowledgement.
+The web interface retains its existing features. Background output
 uses `prompt_toolkit.patch_stdout()` to preserve partially typed input.
 Web mode can run without installing the terminal-only dependency.
 

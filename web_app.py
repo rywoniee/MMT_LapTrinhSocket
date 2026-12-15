@@ -103,16 +103,29 @@ class WebAppServer:
 
                     tmp_dir = tempfile.mkdtemp(prefix="p2p_upload_")
                     tmp_path = os.path.join(tmp_dir, safe_name)
-                    remaining = content_len
-                    with open(tmp_path, "wb") as f:
-                        while remaining > 0:
-                            chunk = self.rfile.read(min(65536, remaining))
-                            if not chunk:
-                                break
-                            f.write(chunk)
-                            remaining -= len(chunk)
-
-                    res = server_ref.api["send_file"](peer_id, tmp_path)
+                    res = {"ok": False}
+                    try:
+                        remaining = content_len
+                        with open(tmp_path, "wb") as f:
+                            while remaining > 0:
+                                chunk = self.rfile.read(min(65536, remaining))
+                                if not chunk:
+                                    raise OSError("Upload ended before all bytes were received.")
+                                f.write(chunk)
+                                remaining -= len(chunk)
+                        res = server_ref.api["send_file"](peer_id, tmp_path, cleanup_after=True)
+                    except Exception as exc:
+                        res = {"ok": False, "error": str(exc)}
+                    finally:
+                        if not res.get("ok"):
+                            try:
+                                os.remove(tmp_path)
+                            except OSError:
+                                pass
+                            try:
+                                os.rmdir(tmp_dir)
+                            except OSError:
+                                pass
                     self._send_json(res)
                     return
 

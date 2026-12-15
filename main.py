@@ -142,6 +142,7 @@ class P2PApplication:
             self.file_service.handle_file_packet(
                 p["peer_id"], p["pkt_type"], p["meta"], p["binary_data"]
             )
+            return
 
         elif etype == "FILE_PROGRESS":
             tid = p["transfer_id"]
@@ -238,9 +239,16 @@ class P2PApplication:
         self._notify_interface(Event("MSG_SENT", {"peer_id": peer_id}))
         return {"ok": True}
 
-    def send_file(self, peer_id: str, temp_file_path: str) -> Dict[str, Any]:
-        tid = self.file_service.send_file_async(peer_id, temp_file_path)
-        return {"ok": tid is not None, "transfer_id": tid}
+    def send_file(self, peer_id: str, file_path: str, *, cleanup_after: bool = False) -> Dict[str, Any]:
+        peer = self.discovery.get_peer(peer_id)
+        if not peer or peer.status == "offline" or not self.transport.is_connected(peer_id):
+            return {"ok": False, "error": "Peer is offline or no longer connected. Select the peer again."}
+        try:
+            tid = self.file_service.send_file_async(peer_id, file_path, cleanup_after=cleanup_after)
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not start file transfer: {exc}"}
+        return {"ok": tid is not None, "transfer_id": tid,
+                "error": None if tid is not None else "Could not start file transfer."}
 
     def leave_chat(self, peer_id: str) -> Dict[str, Any]:
         if self.transport.is_connected(peer_id):

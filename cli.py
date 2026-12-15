@@ -1,3 +1,5 @@
+import os
+import stat
 import threading
 
 from prompt_toolkit import PromptSession
@@ -13,6 +15,9 @@ class TerminalUI:
         self.listed_peer_ids = {}
         self._has_listed_peers = False
         self._peer_statuses = {}
+        self._transfer_lock = threading.Lock()
+        self._transfer_progress = {}
+        self._finished_transfers = set()
 
     def run(self) -> None:
         with patch_stdout():
@@ -62,6 +67,8 @@ class TerminalUI:
                 self.show_message("Usage: /chat <name|number>")
             else:
                 self.select_chat(command.split(maxsplit=1)[1])
+        elif parts[0] == "/send":
+            self.send_file(command[len("/send"):].strip())
         elif parts[0] == "/leave":
             if len(parts) != 1:
                 self.show_message("Usage: /leave")
@@ -101,6 +108,29 @@ class TerminalUI:
                 except Exception as exc:
                     self.show_message(f"[Error] Could not send message: {exc}")
         return True
+
+    def send_file(self, path: str) -> None:
+        if path[:1] in ("\"", "'"):
+            if len(path) < 2 or path[-1] != path[0]:
+                self.show_message("Usage: /send <file_path> (close the surrounding quote)")
+                return
+            path = path[1:-1]
+        if not path:
+            self.show_message("Usage: /send <file_path>")
+            return
+        peer_id = self.app.active_peer_id
+        if not peer_id:
+            self.show_message("No conversation is active. Use /chat <name|number> to select a peer.")
+            return
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                self.show_message(f"[File error] Not a regular file: {path}")
+                return
+            result = self.app.send_file(peer_id, path, cleanup_after=False)
+            if not result["ok"]:
+                self.show_message(f"[File error] {path}: {result.get('error') or 'Could not start file transfer.'}")
+        except Exception as exc:
+            self.show_message(f"[File error] {path}: {exc}")
 
     def select_chat(self, target: str) -> None:
         try:
@@ -193,13 +223,49 @@ class TerminalUI:
             self.show_message(f"[*] Left conversation with {name}.")
         elif event.type == "STATUS_CHANGED":
             self.show_message(f"[*] Status: {payload.get('status') or 'unknown'}.")
-        elif event.type == "FILE_ERROR":
-            self.show_message(f"[File error] {payload.get('message') or 'Unknown file error'}")
-        elif event.type in ("FILE_PACKET_RECEIVED", "FILE_PROGRESS"):
-            # Packet data and progress remain in the application, not the terminal UI.
+        elif event.type in ("FILE_ERROR", "FILE_PROGRESS"):
+            self.handle_file_event(event.type, payload, name)
+        elif event.type == "FILE_PACKET_RECEIVED":
             return
         else:
             self.show_message(f"[*] Event: {event.type or 'unknown'}")
+
+    def handle_file_event(self, event_type: str, payload: dict, name: str) -> None:
+        key = (payload.get("peer_id"), payload.get("transfer_id"))
+        with self._transfer_lock:
+            if key[1] and key in self._finished_transfers:
+                return
+            previous = self._transfer_progress.get(key, {})
+            filename = payload.get("filename") or previous.get("filename") or key[1] or "Unknown file"
+            label = f"{filename} [{key[1]}]" if key[1] else filename
+            if event_type == "FILE_ERROR":
+                self._transfer_progress.pop(key, None)
+                if key[1]:
+                    self._finished_transfers.add(key)
+                self.show_message(f"[File error] {label} ({name}): {payload.get('message') or 'Unknown file error'}")
+                return
+            direction = payload.get("direction")
+            if not key[1] or not payload.get("filename") or direction not in ("incoming", "outgoing"):
+                return
+            if payload.get("status") == "completed":
+                self._transfer_progress.pop(key, None)
+                self._finished_transfers.add(key)
+                if direction == "outgoing":
+                    self.show_message(f"[*] Finished sending {label} to {name} (sent to socket).")
+                else:
+                    self.show_message(f"[*] Received {label} from {name}; saved to {payload.get('saved_path') or filename}.")
+                return
+            percent = payload.get("percent")
+            if not isinstance(percent, (int, float)):
+                return
+            percent = max(0, min(100, int(percent)))
+            milestone = percent // 25
+            if milestone <= previous.get("milestone", -1):
+                return
+            self._transfer_progress[key] = {"milestone": milestone, "filename": filename}
+            action = "Sending" if direction == "outgoing" else "Receiving"
+            preposition = "to" if direction == "outgoing" else "from"
+            self.show_message(f"[*] {action} {label} {preposition} {name} ({percent}%)")
 
     def show_message(self, message: str) -> None:
         with self._output_lock:
@@ -213,6 +279,7 @@ class TerminalUI:
             "  /chat <name|number>  Select a peer by exact name (spaces allowed) or latest /list number.\n"
             "    All-decimal arguments are list numbers; select numeric usernames by their /list number.\n"
             "  Type normal text to message the selected peer.\n"
+            "  /send <file_path>  Send a file to the selected peer (spaces and surrounding quotes allowed).\n"
             "  /leave  Disconnect the selected peer and leave the conversation.\n"
             "  /status online|away  Set your presence status.\n"
             "  /quit  Shut down and exit.\n"

@@ -32,7 +32,7 @@ class TerminalUITests(unittest.TestCase):
             self.assertIn(text, output)
         for text in ("/chat <name|number>", "/leave", "normal text", "numeric usernames"):
             self.assertIn(text, output)
-        self.assertNotIn("/send", output)
+        self.assertIn("/send <file_path>", output)
 
     def test_list_numbers_peers_and_stores_exact_ids_with_duplicate_names(self):
         self.app.discovery.get_peers.return_value = [
