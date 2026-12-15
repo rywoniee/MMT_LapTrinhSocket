@@ -30,7 +30,12 @@ python main.py --name Quan --port 5001 --ui cli --bcast 127.255.255.255
 ```
 
 The terminal shows configured ports and peer/message events. Its commands are
-`/help` and `/quit`; Ctrl+C or EOF also shuts down services and exits. Blank input
+`/help`, `/list`, `/status online`, `/status away`, and `/quit`; Ctrl+C or EOF also
+shuts down services and exits. `/list` shows numbered available peers (including
+away peers) with names, IP addresses, and statuses. Numbers keep their peer IDs
+until the next `/list`. `/list` and `/help` take no arguments; `/status` accepts
+exactly one of `online` or `away`. Peer arrivals, departures, and status changes
+produce notifications; unchanged periodic announcements stay quiet. Blank input
 is ignored. Sending text, peer selection, and file commands are not available in
 the terminal yet; the web interface retains those features. Background output
 uses `prompt_toolkit.patch_stdout()` to preserve partially typed input.

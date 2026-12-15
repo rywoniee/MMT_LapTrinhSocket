@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 
 from cli import TerminalUI
 from main import P2PApplication, main
-from models import Event
+from models import Event, Peer
+from protocol import encode_udp_presence
 
 
 class TerminalUITests(unittest.TestCase):
@@ -26,8 +27,58 @@ class TerminalUITests(unittest.TestCase):
         output = self.output.getvalue()
         self.assertIn("/help", output)
         self.assertIn("/quit", output)
-        for command in ("/list", "/status", "/chat", "/leave", "/send"):
+        for text in ("/list", "/status online|away", "away peers", "IP"):
+            self.assertIn(text, output)
+        for command in ("/chat", "/leave", "/send"):
             self.assertNotIn(command, output)
+
+    def test_list_numbers_peers_and_stores_exact_ids_with_duplicate_names(self):
+        self.app.discovery.get_peers.return_value = [
+            Peer("id-2", "Minh", "192.168.1.3", 5003, "away"),
+            Peer("id-1", "Minh", "192.168.1.2", 5002),
+        ]
+        self.assertTrue(self.ui.handle_command(" /list "))
+        self.app.discovery.get_peers.assert_called_once_with()
+        self.assertIn("1. Minh | 192.168.1.3 | away", self.output.getvalue())
+        self.assertIn("2. Minh | 192.168.1.2 | online", self.output.getvalue())
+        self.assertEqual(self.ui.listed_peer_ids, {1: "id-2", 2: "id-1"})
+
+        self.app.discovery.get_peers.return_value = [Peer("new", "Lan", "192.168.1.4", 5004)]
+        for event_type, peer_id, status in (
+            ("PEER_OFFLINE", "id-2", "offline"),
+            ("PEER_UPDATED", "id-1", "away"),
+            ("PEER_ONLINE", "new", "online"),
+        ):
+            self.ui.handle_event(Event(event_type, {"peer": {"peer_id": peer_id, "status": status}}))
+            self.assertEqual(self.ui.listed_peer_ids, {1: "id-2", 2: "id-1"})
+        self.ui.handle_command("/list")
+        self.assertEqual(self.ui.listed_peer_ids, {1: "new"})
+
+    def test_empty_list_clears_previous_number_mapping(self):
+        self.ui.listed_peer_ids = {1: "old"}
+        self.app.discovery.get_peers.return_value = []
+        self.ui.handle_command("/list")
+        self.assertIn("No peers are currently available", self.output.getvalue())
+        self.assertEqual(self.ui.listed_peer_ids, {})
+
+    def test_list_and_help_reject_arguments_without_side_effects(self):
+        self.ui.listed_peer_ids = {1: "old"}
+        for command in ("/list", "/help"):
+            for arguments in ("extra", "extra more"):
+                with self.subTest(command=command, arguments=arguments):
+                    self.assertTrue(self.ui.handle_command(f"{command} {arguments}"))
+                    self.assertIn(f"Usage: {command}", self.output.getvalue())
+        self.app.discovery.get_peers.assert_not_called()
+        self.assertEqual(self.ui.listed_peer_ids, {1: "old"})
+
+    def test_status_application_errors_are_displayed(self):
+        self.app.set_status.return_value = {"ok": False, "error": "Status unavailable"}
+        self.assertTrue(self.ui.handle_command("/status away"))
+        self.assertIn("[Error] Status unavailable", self.output.getvalue())
+        self.app.set_status.assert_called_once_with("away")
+        self.app.set_status.side_effect = RuntimeError("Broadcast failed")
+        self.assertTrue(self.ui.handle_command("/status online"))
+        self.assertIn("Broadcast failed", self.output.getvalue())
 
     def test_blank_input_is_ignored(self):
         for text in ("", " ", "\t"):
@@ -101,7 +152,6 @@ class TerminalUITests(unittest.TestCase):
         cases = [
             ("PEER_ONLINE", {"peer": {"name": "Minh", "status": "online"}}, "Minh is online"),
             ("PEER_OFFLINE", {}, "is offline"),
-            ("PEER_UPDATED", {"peer": None}, "updated their details"),
             ("PEER_CONNECTED", {"peer_id": "minh"}, "minh connected"),
             ("PEER_DISCONNECTED", {}, "disconnected"),
             ("MSG_RECEIVED", {"peer_id": "minh", "text": "Hello"}, "[minh] Hello"),
@@ -120,10 +170,89 @@ class TerminalUITests(unittest.TestCase):
                 self.ui.handle_event(Event(event_type, payload))
                 self.assertIn(expected, self.output.getvalue())
 
+    def test_peer_updates_only_report_known_status_transitions(self):
+        for payload in ({}, {"peer": None}, {"peer": {"peer_id": "minh", "status": "online"}}):
+            self.ui.handle_event(Event("PEER_UPDATED", payload))
+        self.assertEqual(self.output.getvalue(), "")
+        self.ui.handle_event(Event("PEER_UPDATED", {
+            "peer": {"peer_id": "minh", "name": "Minh", "status": "online", "ip": "127.0.0.2"},
+        }))
+        self.assertEqual(self.output.getvalue(), "")
+        self.ui.handle_event(Event("PEER_UPDATED", {
+            "peer": {"peer_id": "minh", "name": "Minh", "status": "away", "ip": "127.0.0.2"},
+        }))
+        self.assertIn("Minh at 127.0.0.2 changed status: online -> away", self.output.getvalue())
+
     def test_packets_and_transfer_progress_do_not_dump_internal_data(self):
         for event_type in ("FILE_PACKET_RECEIVED", "FILE_PROGRESS"):
             self.ui.handle_event(Event(event_type, {"binary_data": b"private", "percent": 50}))
         self.assertEqual(self.output.getvalue(), "")
+
+
+class TerminalDiscoveryIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        with patch("main.ChatTransport"), patch("main.FileTransferService"):
+            self.app = P2PApplication("Local", 5001, 9999, 8001, ui="cli")
+        self.ui = TerminalUI(self.app)
+        self.app.set_event_handler(self.ui.handle_event)
+        self.output = io.StringIO()
+        redirect = contextlib.redirect_stdout(self.output)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+
+    def announce(self, status="online", name="Minh"):
+        self.app.discovery._handle_presence(encode_udp_presence("minh", name, 5002, status), "127.0.0.2")
+
+    def test_valid_status_updates_confirm_once_through_existing_event(self):
+        with patch.object(self.app.discovery, "broadcast_now") as broadcast:
+            for status in ("away", "online", "online"):
+                with self.subTest(status=status):
+                    self.output.seek(0)
+                    self.output.truncate()
+                    broadcast.reset_mock()
+                    self.assertTrue(self.ui.handle_command(f" /status\t{status} "))
+                    self.assertEqual(self.app.discovery.status, status)
+                    broadcast.assert_called_once_with()
+                    self.assertEqual(self.output.getvalue(), f"[*] Status: {status}.\n")
+
+    def test_invalid_status_arguments_preserve_current_status(self):
+        for previous in ("online", "away"):
+            for text in ("/status", "/status busy", "/status offline", "/status ONLINE", "/status away extra", "/status online away"):
+                with self.subTest(previous=previous, text=text), patch.object(self.app, "set_status") as set_status:
+                    self.output.seek(0)
+                    self.output.truncate()
+                    self.app.discovery.status = previous
+                    self.assertTrue(self.ui.handle_command(text))
+                    self.assertEqual(self.app.discovery.status, previous)
+                    set_status.assert_not_called()
+                    self.assertEqual(self.output.getvalue(), "Usage: /status online|away\n")
+
+    def test_presence_route_suppresses_repeats_and_reports_transitions(self):
+        self.announce()
+        self.assertIn("Minh is online at 127.0.0.2", self.output.getvalue())
+        self.output.seek(0)
+        self.output.truncate()
+        self.announce()
+        self.announce(name="Renamed")
+        self.announce(name="Renamed")
+        self.assertEqual(self.output.getvalue(), "")
+        for status, previous in (("away", "online"), ("online", "away")):
+            self.output.seek(0)
+            self.output.truncate()
+            self.announce(status=status, name="Renamed")
+            self.announce(status=status, name="Renamed")
+            self.assertEqual(self.output.getvalue(), f"[*] Renamed at 127.0.0.2 changed status: {previous} -> {status}.\n")
+        self.ui.handle_command("/list")
+        self.assertEqual(self.ui.listed_peer_ids, {1: "minh"})
+        with patch("discovery.time.monotonic", return_value=self.app.discovery.get_peer("minh").last_seen + 10):
+            self.app.discovery._expire_peers()
+            self.app.discovery._expire_peers()
+        self.assertEqual(self.output.getvalue().count("Renamed is offline"), 1)
+        self.assertEqual(self.ui.listed_peer_ids, {1: "minh"})
+        self.ui.handle_command("/list")
+        self.assertEqual(self.ui.listed_peer_ids, {})
+        self.announce(status="away")
+        self.assertIn("Minh is online at 127.0.0.2 (status: away)", self.output.getvalue())
 
 
 class InterfaceSelectionTests(unittest.TestCase):

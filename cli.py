@@ -10,6 +10,8 @@ class TerminalUI:
     def __init__(self, app):
         self.app = app
         self._output_lock = threading.Lock()
+        self.listed_peer_ids = {}
+        self._peer_statuses = {}
 
     def run(self) -> None:
         with patch_stdout():
@@ -43,13 +45,44 @@ class TerminalUI:
             return True
         if command == "/quit":
             return False
-        if command == "/help":
-            self.show_help()
+        parts = command.split()
+        if parts[0] == "/help":
+            if len(parts) != 1:
+                self.show_message("Usage: /help")
+            else:
+                self.show_help()
+        elif parts[0] == "/list":
+            if len(parts) != 1:
+                self.show_message("Usage: /list")
+            else:
+                self.show_peers()
+        elif parts[0] == "/status":
+            if len(parts) != 2 or parts[1] not in ("online", "away"):
+                self.show_message("Usage: /status online|away")
+            else:
+                try:
+                    # STATUS_CHANGED synchronously supplies the success confirmation.
+                    result = self.app.set_status(parts[1])
+                    if not result["ok"]:
+                        self.show_message(f"[Error] {result.get('error') or 'Could not update status.'}")
+                except Exception as exc:
+                    self.show_message(f"[Error] Could not update status: {exc}")
         elif command.startswith("/"):
             self.show_message(f"Unknown command: {command}. Type /help to see commands.")
         else:
             self.show_message("Sending text is not supported in the terminal yet. Type /help to see commands.")
         return True
+
+    def show_peers(self) -> None:
+        peers = self.app.discovery.get_peers()
+        self.listed_peer_ids = {number: peer.peer_id for number, peer in enumerate(peers, 1)}
+        if not peers:
+            self.show_message("No peers are currently available.")
+            return
+        lines = ["Available peers:"]
+        for number, peer in enumerate(peers, 1):
+            lines.append(f"  {number}. {peer.name} | {peer.ip} | {peer.status}")
+        self.show_message("\n".join(lines))
 
     def handle_event(self, event: Event) -> None:
         payload = event.payload if isinstance(event.payload, dict) else {}
@@ -57,8 +90,18 @@ class TerminalUI:
         peer = peer if isinstance(peer, dict) else {}
         name = peer.get("name") or peer.get("peer_id") or payload.get("peer_id") or "Unknown peer"
         if event.type in ("PEER_ONLINE", "PEER_OFFLINE", "PEER_UPDATED"):
-            action = {"PEER_ONLINE": "is online", "PEER_OFFLINE": "is offline", "PEER_UPDATED": "updated their details"}[event.type]
-            self.show_message(f"[*] {name} {action} (status: {peer.get('status') or 'unknown'}).")
+            peer_id = peer.get("peer_id") or payload.get("peer_id")
+            status = peer.get("status")
+            previous_status = self._peer_statuses.get(peer_id)
+            if peer_id and status:
+                self._peer_statuses[peer_id] = status
+            address = f" at {peer['ip']}" if peer.get("ip") else ""
+            if event.type == "PEER_UPDATED":
+                if previous_status and status and previous_status != status:
+                    self.show_message(f"[*] {name}{address} changed status: {previous_status} -> {status}.")
+            else:
+                action = "is online" if event.type == "PEER_ONLINE" else "is offline"
+                self.show_message(f"[*] {name} {action}{address} (status: {status or 'unknown'}).")
         elif event.type in ("PEER_CONNECTED", "PEER_DISCONNECTED"):
             action = "connected" if event.type == "PEER_CONNECTED" else "disconnected"
             self.show_message(f"[*] {name} {action}.")
@@ -86,6 +129,8 @@ class TerminalUI:
         self.show_message(
             "Commands:\n"
             "  /help  Show this help.\n"
+            "  /list  List available peers, including away peers, with numbers, names, IPs and statuses.\n"
+            "  /status online|away  Set your presence status.\n"
             "  /quit  Shut down and exit.\n"
             "Ctrl+C or EOF also exits."
         )
