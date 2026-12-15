@@ -312,6 +312,9 @@ class ThreeApplicationLoopbackTests(unittest.TestCase):
                     )
         quan, minh, huy = apps
         self.assertTrue(quan.select_peer(minh.peer_id)["ok"])
+        with changed:
+            self.assertTrue(changed.wait_for(
+                lambda: minh.transport.is_connected(quan.peer_id), timeout=3))
         self.assertTrue(minh.select_peer(quan.peer_id)["ok"])
         self.assertTrue(huy.select_peer(quan.peer_id)["ok"])
         outputs[0].clear()

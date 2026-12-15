@@ -364,7 +364,7 @@ class WebUploadOwnershipTests(unittest.TestCase):
 
 
 class TerminalInputTransferTests(unittest.IsolatedAsyncioTestCase):
-    async def test_notification_preserves_partially_typed_text_and_cursor(self):
+    async def test_incoming_message_and_transfer_preserve_partially_typed_text_and_cursor(self):
         app = Mock()
         app.discovery.get_peer.return_value = None
         ui = TerminalUI(app)
@@ -379,6 +379,12 @@ class TerminalInputTransferTests(unittest.IsolatedAsyncioTestCase):
                             break
                         await asyncio.sleep(0.01)
                     session.default_buffer.cursor_position = 7
+                    ui.handle_event(Event("MSG_RECEIVED", {
+                        "peer_id": "minh", "text": "Incoming while typing", "is_active": True,
+                    }))
+                    await asyncio.sleep(0.3)
+                    self.assertEqual(session.default_buffer.text, "Did you receive it?")
+                    self.assertEqual(session.default_buffer.cursor_position, 7)
                     ui.handle_event(Event("FILE_PROGRESS", {
                         "peer_id": "minh", "transfer_id": "abc", "filename": "slides.pdf",
                         "direction": "outgoing", "percent": 25, "status": "sending",

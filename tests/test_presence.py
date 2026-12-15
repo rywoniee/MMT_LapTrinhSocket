@@ -1,3 +1,4 @@
+import errno
 import unittest
 from unittest.mock import Mock, patch
 
@@ -90,6 +91,26 @@ class PresencePacketTests(unittest.TestCase):
         callback.assert_called_once()
         self.assertEqual(callback.call_args.args[0].type, "PEER_ONLINE")
         self.assertEqual(discovery._sock.recvfrom.call_count, 7)
+
+    def test_oversized_datagram_error_does_not_stop_listener(self):
+        callback = Mock()
+        discovery = DiscoveryService("local", "Local", 5001, event_callback=callback)
+        discovery._running = True
+        sock = Mock()
+        discovery._sock = sock
+
+        def receive(_):
+            if sock.recvfrom.call_count == 1:
+                raise OSError(errno.EMSGSIZE, "Datagram too large")
+            if sock.recvfrom.call_count == 2:
+                return encode_udp_presence("valid", "Valid", 5002, "online"), ("127.0.0.1", 9999)
+            discovery.stop()
+            raise OSError("Closed")
+
+        sock.recvfrom.side_effect = receive
+        discovery._listen_loop()
+        callback.assert_called_once()
+        self.assertEqual(discovery.get_peers()[0].peer_id, "valid")
 
 
 class LocalStatusTests(unittest.TestCase):

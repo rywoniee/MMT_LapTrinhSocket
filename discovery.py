@@ -1,4 +1,5 @@
 # discovery.py
+import errno
 import logging
 import socket
 import threading
@@ -157,6 +158,9 @@ class DiscoveryService:
             except socket.timeout:
                 continue
             except OSError as exc:
+                # Windows reports an oversized datagram instead of returning truncated data.
+                if exc.errno == errno.EMSGSIZE or getattr(exc, "winerror", None) == 10040:
+                    continue
                 if self._running:
                     logger.error("UDP receive on 0.0.0.0:%s failed: %s", self.udp_port, exc)
                 break

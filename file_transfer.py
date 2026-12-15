@@ -175,6 +175,23 @@ class FileTransferService:
                     pass
 
     def handle_file_packet(self, peer_id: str, pkt_type: str, meta: dict, binary_data: bytes) -> None:
+        try:
+            self._handle_file_packet(peer_id, pkt_type, meta, binary_data)
+        except OSError as exc:
+            tid = meta.get("transfer_id")
+            reason = f"Không thể nhận tệp: {exc}"
+            with self._lock:
+                has_session = tid in self._incoming
+            if has_session:
+                self._cleanup_incomplete(tid, reason)
+            else:
+                self._emit(Event("FILE_ERROR", {
+                    "transfer_id": tid, "peer_id": peer_id, "direction": "incoming",
+                    "filename": os.path.basename(meta.get("filename", "unnamed.bin")),
+                    "message": reason,
+                }))
+
+    def _handle_file_packet(self, peer_id: str, pkt_type: str, meta: dict, binary_data: bytes) -> None:
         tid = meta.get("transfer_id")
         if not tid:
             return
@@ -239,12 +256,14 @@ class FileTransferService:
 
         elif pkt_type == "FILE_END":
             with self._lock:
-                session = self._incoming.pop(tid, None)
+                session = self._incoming.get(tid)
             if not session:
                 return
             session["fh"].close()
             final_path = self._resolve_unique_path(session["filename"])
             os.replace(session["part_path"], final_path)
+            with self._lock:
+                self._incoming.pop(tid, None)
             self._emit(
                 Event(
                     "FILE_PROGRESS",
