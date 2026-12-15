@@ -11,6 +11,7 @@ class TerminalUI:
         self.app = app
         self._output_lock = threading.Lock()
         self.listed_peer_ids = {}
+        self._has_listed_peers = False
         self._peer_statuses = {}
 
     def run(self) -> None:
@@ -56,6 +57,25 @@ class TerminalUI:
                 self.show_message("Usage: /list")
             else:
                 self.show_peers()
+        elif parts[0] == "/chat":
+            if len(parts) == 1:
+                self.show_message("Usage: /chat <name|number>")
+            else:
+                self.select_chat(command.split(maxsplit=1)[1])
+        elif parts[0] == "/leave":
+            if len(parts) != 1:
+                self.show_message("Usage: /leave")
+            else:
+                peer_id = self.app.active_peer_id
+                if not peer_id:
+                    self.show_message("No conversation is active. Use /chat <name|number> to select a peer.")
+                else:
+                    try:
+                        result = self.app.leave_chat(peer_id)
+                        if not result["ok"]:
+                            self.show_message(f"[Error] {result.get('error') or 'Could not leave conversation.'}")
+                    except Exception as exc:
+                        self.show_message(f"[Error] Could not leave conversation: {exc}")
         elif parts[0] == "/status":
             if len(parts) != 2 or parts[1] not in ("online", "away"):
                 self.show_message("Usage: /status online|away")
@@ -70,12 +90,56 @@ class TerminalUI:
         elif command.startswith("/"):
             self.show_message(f"Unknown command: {command}. Type /help to see commands.")
         else:
-            self.show_message("Sending text is not supported in the terminal yet. Type /help to see commands.")
+            peer_id = self.app.active_peer_id
+            if not peer_id:
+                self.show_message("No conversation is active. Use /chat <name|number> to select a peer.")
+            else:
+                try:
+                    result = self.app.send_message(peer_id, text)
+                    if not result["ok"]:
+                        self.show_message(f"[Error] {result.get('error') or 'Could not send message.'}")
+                except Exception as exc:
+                    self.show_message(f"[Error] Could not send message: {exc}")
         return True
+
+    def select_chat(self, target: str) -> None:
+        try:
+            if target.isdecimal():
+                if not self._has_listed_peers:
+                    self.show_message("Run /list before selecting a peer by number.")
+                    return
+                try:
+                    number = int(target)
+                except ValueError:
+                    number = None
+                peer_id = self.listed_peer_ids.get(number)
+                if not peer_id:
+                    self.show_message("Invalid peer number. Run /list to see available numbers.")
+                    return
+            else:
+                matches = [peer for peer in self.app.discovery.get_peers() if peer.name == target]
+                if len(matches) > 1:
+                    self.show_message(f"Multiple peers are named '{target}'. Use /list, then /chat <number>.")
+                    return
+                if not matches:
+                    self.show_message(f"No available peer named '{target}'. Use /list to see available peers.")
+                    return
+                peer_id = matches[0].peer_id
+
+            peer = self.app.discovery.get_peer(peer_id)
+            if not peer or peer.status == "offline":
+                self.show_message("That peer is offline or no longer available. Run /list to see available peers.")
+                return
+            result = self.app.select_peer(peer_id)
+            if not result["ok"]:
+                self.show_message(f"[Error] {result.get('error') or 'Could not select peer.'}")
+        except Exception as exc:
+            self.show_message(f"[Error] Could not select peer: {exc}")
 
     def show_peers(self) -> None:
         peers = self.app.discovery.get_peers()
         self.listed_peer_ids = {number: peer.peer_id for number, peer in enumerate(peers, 1)}
+        self._has_listed_peers = True
         if not peers:
             self.show_message("No peers are currently available.")
             return
@@ -111,6 +175,8 @@ class TerminalUI:
             self.show_message(f"[*] Message sent to {name}.")
         elif event.type == "CHAT_SELECTED":
             self.show_message(f"[*] Selected {name}.")
+        elif event.type == "CHAT_LEFT":
+            self.show_message(f"[*] Left conversation with {name}.")
         elif event.type == "STATUS_CHANGED":
             self.show_message(f"[*] Status: {payload.get('status') or 'unknown'}.")
         elif event.type == "FILE_ERROR":
@@ -130,6 +196,10 @@ class TerminalUI:
             "Commands:\n"
             "  /help  Show this help.\n"
             "  /list  List available peers, including away peers, with numbers, names, IPs and statuses.\n"
+            "  /chat <name|number>  Select a peer by exact name (spaces allowed) or latest /list number.\n"
+            "    All-decimal arguments are list numbers; select numeric usernames by their /list number.\n"
+            "  Type normal text to message the selected peer.\n"
+            "  /leave  Disconnect the selected peer and leave the conversation.\n"
             "  /status online|away  Set your presence status.\n"
             "  /quit  Shut down and exit.\n"
             "Ctrl+C or EOF also exits."

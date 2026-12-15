@@ -212,6 +212,15 @@ class P2PApplication:
         tid = self.file_service.send_file_async(peer_id, temp_file_path)
         return {"ok": tid is not None, "transfer_id": tid}
 
+    def leave_chat(self, peer_id: str) -> Dict[str, Any]:
+        if self.transport.is_connected(peer_id):
+            self.transport.disconnect_peer(peer_id, send_bye=True)
+        with self._state_lock:
+            if self.active_peer_id == peer_id:
+                self.active_peer_id = None
+        self._notify_interface(Event("CHAT_LEFT", {"peer_id": peer_id}))
+        return {"ok": True}
+
     def set_status(self, status: str) -> Dict[str, Any]:
         if status not in ("online", "away"):
             return {"ok": False, "error": "Trạng thái không hợp lệ. Chỉ chấp nhận online hoặc away."}

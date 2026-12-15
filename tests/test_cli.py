@@ -16,6 +16,7 @@ class TerminalUITests(unittest.TestCase):
         self.app.name = "Configured user"
         self.app.tcp_port = 6123
         self.app.udp_port = 9123
+        self.app.active_peer_id = None
         self.ui = TerminalUI(self.app)
         self.output = io.StringIO()
         self.redirect = contextlib.redirect_stdout(self.output)
@@ -29,8 +30,9 @@ class TerminalUITests(unittest.TestCase):
         self.assertIn("/quit", output)
         for text in ("/list", "/status online|away", "away peers", "IP"):
             self.assertIn(text, output)
-        for command in ("/chat", "/leave", "/send"):
-            self.assertNotIn(command, output)
+        for text in ("/chat <name|number>", "/leave", "normal text", "numeric usernames"):
+            self.assertIn(text, output)
+        self.assertNotIn("/send", output)
 
     def test_list_numbers_peers_and_stores_exact_ids_with_duplicate_names(self):
         self.app.discovery.get_peers.return_value = [
@@ -90,7 +92,8 @@ class TerminalUITests(unittest.TestCase):
         self.assertTrue(self.ui.handle_command("hello"))
         self.assertTrue(self.ui.handle_command("/quit extra"))
         self.assertIn("Unknown command: /nope", self.output.getvalue())
-        self.assertIn("Sending text is not supported", self.output.getvalue())
+        self.assertIn("Use /chat", self.output.getvalue())
+        self.app.send_message.assert_not_called()
 
     def test_exits_and_errors_always_stop_inside_redirection(self):
         for result in ("/quit", KeyboardInterrupt(), EOFError(), RuntimeError("input failed")):
