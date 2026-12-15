@@ -369,7 +369,12 @@ class ApplicationPeerTests(unittest.TestCase):
             self.assertEqual(state["messages"]["minh"], history)
             self.assertEqual(state["peers"][0]["unread_count"], 2)
             app.transport.is_connected.return_value = False
-            app.transport.connect_to_peer.return_value = True
+
+            def connect(peer):
+                app.transport.is_connected.return_value = True
+                return True
+
+            app.transport.connect_to_peer.side_effect = connect
             self.assertEqual(app.select_peer("minh"), {"ok": True})
             self.assertEqual(app.discovery.get_peer("minh").unread_count, 0)
             self.assertEqual(app.active_peer_id, "minh")

@@ -153,6 +153,11 @@ class TerminalUI:
         peer = payload.get("peer")
         peer = peer if isinstance(peer, dict) else {}
         name = peer.get("name") or peer.get("peer_id") or payload.get("peer_id") or "Unknown peer"
+        peer_id = peer.get("peer_id") or payload.get("peer_id")
+        if not peer.get("name") and peer_id:
+            known_peer = self.app.discovery.get_peer(peer_id)
+            if known_peer and isinstance(known_peer.name, str) and known_peer.name:
+                name = known_peer.name
         if event.type in ("PEER_ONLINE", "PEER_OFFLINE", "PEER_UPDATED"):
             peer_id = peer.get("peer_id") or payload.get("peer_id")
             status = peer.get("status")
@@ -170,11 +175,20 @@ class TerminalUI:
             action = "connected" if event.type == "PEER_CONNECTED" else "disconnected"
             self.show_message(f"[*] {name} {action}.")
         elif event.type == "MSG_RECEIVED":
-            self.show_message(f"[{name}] {payload.get('text') or ''}")
+            if payload.get("is_active"):
+                self.show_message(f"[{name}] {payload.get('text') or ''}")
+            else:
+                self.show_message(f"[*] New message from {name} ({payload.get('unread_count', 0)} unread)")
         elif event.type == "MSG_SENT":
             self.show_message(f"[*] Message sent to {name}.")
         elif event.type == "CHAT_SELECTED":
-            self.show_message(f"[*] Selected {name}.")
+            unread_messages = payload.get("unread_messages", [])
+            if unread_messages:
+                lines = [f"[*] Switched to {name} — {len(unread_messages)} unread"]
+            else:
+                lines = [f"[*] Selected {name}."]
+            lines.extend(f"[{name}] {message['text']}" for message in unread_messages)
+            self.show_message("\n".join(lines))
         elif event.type == "CHAT_LEFT":
             self.show_message(f"[*] Left conversation with {name}.")
         elif event.type == "STATUS_CHANGED":

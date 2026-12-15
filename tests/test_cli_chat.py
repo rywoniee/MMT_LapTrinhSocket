@@ -15,6 +15,7 @@ class ChatCommandTests(unittest.TestCase):
             self.app = P2PApplication("Local", 5001, 9999, 8001, ui="cli")
         self.app.transport.is_connected.return_value = False
         self.app.transport.connect_to_peer.return_value = True
+        self.app.transport.connect_to_peer.side_effect = self.connect
         self.app.transport.send_packet.return_value = True
         self.ui = TerminalUI(self.app)
         self.app.set_event_handler(self.ui.handle_event)
@@ -22,6 +23,10 @@ class ChatCommandTests(unittest.TestCase):
         redirect = contextlib.redirect_stdout(self.output)
         redirect.__enter__()
         self.addCleanup(redirect.__exit__, None, None, None)
+
+    def connect(self, peer):
+        self.app.transport.is_connected.return_value = True
+        return True
 
     def announce(self, peer_id="minh", name="Minh", status="online"):
         self.app.discovery._handle_presence(
@@ -38,7 +43,7 @@ class ChatCommandTests(unittest.TestCase):
         self.announce(name="Minh  Nguyễn", status="away")
         output = self.command(" /chat\tMinh  Nguyễn ")
         self.assertEqual(self.app.active_peer_id, "minh")
-        self.assertEqual(output, "[*] Selected minh.\n")
+        self.assertEqual(output, "[*] Selected Minh  Nguyễn.\n")
         self.app.transport.connect_to_peer.assert_called_once()
         self.assertEqual(self.ui.listed_peer_ids, {})
 

@@ -157,7 +157,7 @@ class TerminalUITests(unittest.TestCase):
             ("PEER_OFFLINE", {}, "is offline"),
             ("PEER_CONNECTED", {"peer_id": "minh"}, "minh connected"),
             ("PEER_DISCONNECTED", {}, "disconnected"),
-            ("MSG_RECEIVED", {"peer_id": "minh", "text": "Hello"}, "[minh] Hello"),
+            ("MSG_RECEIVED", {"peer_id": "minh", "text": "Hello", "is_active": True}, "[minh] Hello"),
             ("MSG_RECEIVED", {}, "Unknown peer"),
             ("MSG_SENT", {}, "Message sent"),
             ("CHAT_SELECTED", {}, "Selected"),

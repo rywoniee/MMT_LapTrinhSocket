@@ -24,6 +24,8 @@ class P2PApplication:
         self._event_handler: Optional[Callable[[Event], None]] = None
 
         self._state_lock = threading.Lock()
+        # Order receipt and selection through interface delivery, outside the state lock.
+        self._conversation_lock = threading.RLock()
         self.active_peer_id: Optional[str] = None
         self.messages: Dict[str, List[Dict[str, Any]]] = {}
         self.transfers: Dict[str, Dict[str, Any]] = {}
@@ -104,22 +106,37 @@ class P2PApplication:
 
         if etype == "PEER_CONNECTED":
             pid = p["peer_id"]
-            self.discovery.mark_peer_connected(pid, True)
-            self._append_system_msg(pid, "Đã thiết lập kết nối TCP.")
+            with self._conversation_lock:
+                self.discovery.mark_peer_connected(pid, True)
+                self._append_system_msg(pid, "Đã thiết lập kết nối TCP.")
+                self._notify_interface(event)
+            return
 
         elif etype == "PEER_DISCONNECTED":
             pid = p["peer_id"]
-            self.discovery.mark_peer_connected(pid, False)
-            self.file_service.cleanup_peer_transfers(pid)
-            self._append_system_msg(pid, "Đối tác đã ngắt kết nối TCP.")
+            with self._conversation_lock:
+                self.discovery.mark_peer_connected(pid, False)
+                with self._state_lock:
+                    if self.web_app is None and self.active_peer_id == pid:
+                        self.active_peer_id = None
+                self.file_service.cleanup_peer_transfers(pid)
+                self._append_system_msg(pid, "Đối tác đã ngắt kết nối TCP.")
+                self._notify_interface(event)
+            return
 
         elif etype == "MSG_RECEIVED":
             pid = p["peer_id"]
-            self._append_message(pid, "them", p["text"])
-            with self._state_lock:
-                is_current = (self.active_peer_id == pid)
-            if not is_current:
-                self.discovery.increment_unread(pid)
+            with self._conversation_lock:
+                with self._state_lock:
+                    is_current = self.active_peer_id == pid
+                    self.messages.setdefault(pid, []).append({
+                        "kind": "text", "sender": "them", "text": p["text"],
+                        "time": self._now_str(), "unread": not is_current,
+                    })
+                    p["is_active"] = is_current
+                    p["unread_count"] = 0 if is_current else self.discovery.increment_unread(pid)
+                self._notify_interface(event)
+            return
 
         elif etype == "FILE_PACKET_RECEIVED":
             self.file_service.handle_file_packet(
@@ -185,10 +202,23 @@ class P2PApplication:
             if not ok:
                 return {"ok": False, "error": f"Không thể mở kết nối TCP tới {peer.name} ({peer.ip}:{peer.tcp_port})."}
 
-        with self._state_lock:
-            self.active_peer_id = peer_id
-        self.discovery.reset_unread(peer_id)
-        self._notify_interface(Event("CHAT_SELECTED", {"peer_id": peer_id}))
+        with self._conversation_lock:
+            if not self.transport.is_connected(peer_id):
+                return {"ok": False, "error": f"Mất kết nối TCP tới {peer.name}."}
+            with self._state_lock:
+                self.active_peer_id = peer_id
+                unread_messages = []
+                for message in self.messages.get(peer_id, []):
+                    if (message.get("kind") == "text"
+                            and message.get("sender") == "them"
+                            and message.get("unread")):
+                        message["unread"] = False
+                        unread_messages.append(message.copy())
+                self.discovery.reset_unread(peer_id)
+            self._notify_interface(Event("CHAT_SELECTED", {
+                "peer_id": peer_id, "unread_messages": unread_messages,
+                "unread_count": len(unread_messages),
+            }))
         return {"ok": True}
 
     def send_message(self, peer_id: str, text: str) -> Dict[str, Any]:
@@ -215,10 +245,11 @@ class P2PApplication:
     def leave_chat(self, peer_id: str) -> Dict[str, Any]:
         if self.transport.is_connected(peer_id):
             self.transport.disconnect_peer(peer_id, send_bye=True)
-        with self._state_lock:
-            if self.active_peer_id == peer_id:
-                self.active_peer_id = None
-        self._notify_interface(Event("CHAT_LEFT", {"peer_id": peer_id}))
+        with self._conversation_lock:
+            with self._state_lock:
+                if self.active_peer_id == peer_id:
+                    self.active_peer_id = None
+            self._notify_interface(Event("CHAT_LEFT", {"peer_id": peer_id}))
         return {"ok": True}
 
     def set_status(self, status: str) -> Dict[str, Any]:

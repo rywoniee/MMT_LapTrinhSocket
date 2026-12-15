@@ -34,6 +34,7 @@ class DiscoveryService:
         self.peer_timeout = peer_timeout
 
         self._peers: Dict[str, Peer] = {}
+        self._undiscovered_unread: Dict[str, int] = {}
         self._lock = threading.Lock()
         # Keep transition notifications ordered without holding the peer lock in callbacks.
         self._transition_lock = threading.RLock()
@@ -129,12 +130,15 @@ class DiscoveryService:
             if peer_id in self._peers:
                 self._peers[peer_id].unread_count += 1
                 return self._peers[peer_id].unread_count
-            return 0
+            count = self._undiscovered_unread.get(peer_id, 0) + 1
+            self._undiscovered_unread[peer_id] = count
+            return count
 
     def reset_unread(self, peer_id: str) -> None:
         with self._lock:
             if peer_id in self._peers:
                 self._peers[peer_id].unread_count = 0
+            self._undiscovered_unread.pop(peer_id, None)
 
     def _emit(self, event: Event) -> None:
         if self.event_callback:
@@ -178,6 +182,7 @@ class DiscoveryService:
                         tcp_port=parsed["tcp_port"],
                         status=parsed["status"],
                         last_seen=now,
+                        unread_count=self._undiscovered_unread.pop(pid, 0),
                     )
                     self._peers[pid] = peer
                     emit_event = Event("PEER_ONLINE", {"peer": peer.to_dict()})
