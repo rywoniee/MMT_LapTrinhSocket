@@ -60,8 +60,10 @@ class ChatTransport:
         if peer.status == "offline":
             return False
 
+        sock: Optional[socket.socket] = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.settimeout(5.0)
             sock.connect((peer.ip, peer.tcp_port))
             sock.settimeout(None)
@@ -75,7 +77,6 @@ class ChatTransport:
 
             # Truyền thêm is_outgoing=True để báo đây là kết nối chủ động đi
             if not self._register_connection(peer.peer_id, sock, is_outgoing=True):
-                # Bị từ chối vì đối tác (có ID lớn hơn) đã/đang mở kết nối tới mình
                 return True
 
             threading.Thread(
@@ -85,8 +86,19 @@ class ChatTransport:
                 daemon=True,
             ).start()
             return True
-        except OSError:
-            return False
+        except socket.timeout:
+            print(f"[!] Hết thời gian chờ TCP tới {peer.name} ({peer.ip}:{peer.tcp_port}) - Kiểm tra Firewall máy đích.")
+        except ConnectionRefusedError:
+            print(f"[!] Máy {peer.name} ({peer.ip}:{peer.tcp_port}) từ chối kết nối - Cổng TCP chưa mở.")
+        except OSError as exc:
+            print(f"[!] Lỗi kết nối TCP tới {peer.name} ({peer.ip}:{peer.tcp_port}): {exc}")
+
+        if sock:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        return False
 
     def disconnect_peer(
         self,
