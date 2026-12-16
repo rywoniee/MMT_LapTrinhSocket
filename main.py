@@ -76,8 +76,28 @@ class P2PApplication:
         etype = event.type
         p = event.payload
 
-        if etype == "PEER_CONNECTED":
+        if etype == "PEER_ONLINE":
+            peer_data = p.get("peer", {})
+            pid = peer_data.get("peer_id")
+            pname = peer_data.get("name", "Unknown")
+            print(f"[+] {pname} ({peer_data.get('ip')}) đã trực tuyến.")
+            if pid and pid in self.messages:
+                self._append_system_msg(pid, f"{pname} đã trực tuyến trở lại.")
+
+        elif etype == "PEER_OFFLINE":
+            peer_data = p.get("peer", {})
+            pid = peer_data.get("peer_id")
+            pname = peer_data.get("name", "Unknown")
+            print(f"[-] {pname} đã ngoại tuyến (timeout).")
+            if pid:
+                self.file_service.cleanup_peer_transfers(pid)
+                if pid in self.messages:
+                    self._append_system_msg(pid, f"{pname} đã ngoại tuyến.")
+
+        elif etype == "PEER_CONNECTED":
             pid = p["peer_id"]
+            if "name" in p and "ip" in p:
+                self.discovery.upsert_peer(pid, p["name"], p["ip"], p.get("tcp_port", 0))
             self.discovery.mark_peer_connected(pid, True)
             self._append_system_msg(pid, "Đã thiết lập kết nối TCP.")
 

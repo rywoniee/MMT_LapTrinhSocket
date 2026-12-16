@@ -368,9 +368,38 @@
       margin-top: 6px;
       font-weight: 600;
     }
+
+    /* --- THÔNG BÁO NỔI (TOAST) --- */
+    .toast-container {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .toast {
+      background: #1e293b;
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+      animation: fadeIn 0.2s ease;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(-6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
   </style>
 </head>
 <body>
+  <div id="toastContainer" class="toast-container"></div>
   <div class="layout">
     <!-- KHUNG BÊN TRÁI -->
     <aside class="pane pane-left">
@@ -617,16 +646,56 @@
       }[c]));
     }
 
+    // Hiển thị thông báo nổi góc trên bên phải
+    function showToast(message) {
+      const container = document.getElementById('toastContainer');
+      const el = document.createElement('div');
+      el.className = 'toast';
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => el.remove(), 3500);
+    }
+
+    // Chỉ vẽ lại đúng vùng giao diện bị thay đổi để tránh giật khung chat
+    async function syncStateSelective(eventType) {
+      const res = await fetch('/api/state');
+      appState = await res.json();
+
+      // Luôn cập nhật danh sách peer bên trái và thông tin kết nối bên phải
+      renderPeerList();
+      renderRightConnectionInfo();
+
+      // Chỉ vẽ lại khung tin nhắn ở giữa khi có sự kiện liên quan đến nội dung chat
+      const chatEvents = new Set([
+        'CHAT_SELECTED',
+        'CHAT_LEFT',
+        'MSG_RECEIVED',
+        'MSG_SENT',
+        'PEER_CONNECTED',
+        'PEER_DISCONNECTED',
+        'FILE_ERROR',
+        'FILE_PROGRESS'
+      ]);
+
+      if (chatEvents.has(eventType)) {
+        renderChatPane();
+      }
+    }
+
     // Lắng nghe sự kiện real-time qua SSE
     const evtSource = new EventSource('/api/events');
     evtSource.onmessage = (e) => {
       try {
         const ev = JSON.parse(e.data);
-        if (ev.type === 'FILE_PROGRESS') {
+
+        if (ev.type === 'PEER_ONLINE' && ev.payload && ev.payload.peer) {
+          showToast(`🟢 ${ev.payload.peer.name} đã trực tuyến`);
+        } else if (ev.type === 'PEER_OFFLINE' && ev.payload && ev.payload.peer) {
+          showToast(`⚪ ${ev.payload.peer.name} đã ngoại tuyến`);
+        } else if (ev.type === 'FILE_PROGRESS') {
           const p = ev.payload;
           appState.transfers[p.transfer_id] = p;
           const card = document.getElementById(`transfer-${p.transfer_id}`);
-          // Nếu thẻ file đã hiển thị trên màn hình, chỉ cập nhật thanh % mà không fetch lại toàn bộ state
           if (card) {
             const label = p.direction === 'outgoing' ? 'Đang gửi tệp' : 'Đang nhận tệp';
             const statusText = p.status === 'completed'
@@ -637,11 +706,13 @@
             return;
           }
         }
+
+        syncStateSelective(ev.type);
       } catch (err) {
-        // Bỏ qua nếu dữ liệu không phải JSON hợp lệ
+        fetchState();
       }
-      fetchState();
     };
+    // Tải dữ liệu lần đầu khi mở trang
     fetchState();
 
   </script>

@@ -103,6 +103,7 @@ class WebAppServer:
                     self.send_error(404)
 
             def do_POST(self) -> None:
+                # Nhánh gửi tệp tin (nhận dữ liệu nhị phân thô)
                 if self.path == "/api/file/send":
                     peer_id = self.headers.get("X-Peer-Id", "")
                     raw_name = urllib.parse.unquote(self.headers.get("X-Filename", "upload.bin"))
@@ -124,9 +125,14 @@ class WebAppServer:
                     self._send_json(res)
                     return
 
+                # 2. Các nhánh API còn lại (nhận dữ liệu JSON - bọc try...except ở đây)
                 content_len = int(self.headers.get("Content-Length", "0"))
                 body_bytes = self.rfile.read(content_len) if content_len > 0 else b"{}"
-                payload = json.loads(body_bytes.decode("utf-8"))
+                try:
+                    payload = json.loads(body_bytes.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    self._send_json({"ok": False, "error": "Dữ liệu JSON không hợp lệ."}, status=400)
+                    return
 
                 if self.path == "/api/peers/refresh":
                     self._send_json(server_ref.api["refresh_peers"]())
@@ -148,5 +154,16 @@ class WebAppServer:
                 else:
                     self.send_error(404)
 
-        self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        class QuietThreadingHTTPServer(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, request: Any, client_address: Any) -> None:
+                # Bỏ qua các lỗi ngắt kết nối bình thường từ trình duyệt (F5, đóng tab)
+                import sys
+                exc_type = sys.exc_info()[0]
+                if exc_type in (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    return
+                super().handle_error(request, client_address)
+
+        self._httpd = QuietThreadingHTTPServer((self.host, self.port), Handler)
         threading.Thread(target=self._httpd.serve_forever, name="WebApp-Server", daemon=True).start()

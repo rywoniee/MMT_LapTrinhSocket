@@ -148,35 +148,42 @@ class ChatTransport:
             self.disconnect_peer(peer_id, send_bye=False)
             return False
 
+    # Cập nhật _register_connection để nhận thêm peer_info tùy chọn
     def _register_connection(
-            self, peer_id: str, sock: socket.socket, is_outgoing: bool
-        ) -> bool:
-            with self._lock:
-                existing_sock = self._connections.get(peer_id)
-                if existing_sock is not None:
-                    # Quy tắc phân xử: Chỉ giữ kết nối do bên có peer_id lớn hơn chủ động tạo
-                    keep_new = (
-                        (self.my_peer_id > peer_id)
-                        if is_outgoing
-                        else (peer_id > self.my_peer_id)
-                    )
-                    if not keep_new:
-                        try:
-                            sock.close()
-                        except OSError:
-                            pass
-                        return False
-    
+        self,
+        peer_id: str,
+        sock: socket.socket,
+        is_outgoing: bool,
+        peer_info: Optional[dict] = None,
+    ) -> bool:
+        with self._lock:
+            existing_sock = self._connections.get(peer_id)
+            if existing_sock is not None:
+                keep_new = (
+                    (self.my_peer_id > peer_id)
+                    if is_outgoing
+                    else (peer_id > self.my_peer_id)
+                )
+                if not keep_new:
                     try:
-                        existing_sock.close()
+                        sock.close()
                     except OSError:
                         pass
-    
-                self._connections[peer_id] = sock
-                self._send_locks[peer_id] = threading.Lock()
-    
-            self._emit(Event("PEER_CONNECTED", {"peer_id": peer_id}))
-            return True
+                    return False
+
+                try:
+                    existing_sock.close()
+                except OSError:
+                    pass
+
+            self._connections[peer_id] = sock
+            self._send_locks[peer_id] = threading.Lock()
+
+        payload = {"peer_id": peer_id}
+        if peer_info:
+            payload.update(peer_info)
+        self._emit(Event("PEER_CONNECTED", payload))
+        return True
     
     def _accept_loop(self) -> None:
         while self._running and self._server_sock:
@@ -194,22 +201,26 @@ class ChatTransport:
             except OSError:
                 break
 
+    # Cập nhật đoạn nhận gói HELLO trong _client_recv_loop
     def _client_recv_loop(
         self, sock: socket.socket, known_peer_id: Optional[str], remote_ip: str = ""
     ) -> None:
         peer_id = known_peer_id
         try:
-            # Nếu là kết nối đến, gói đầu tiên bắt buộc là HELLO để xác thực danh tính peer
             if peer_id is None:
                 pkt_type, meta, _ = recv_tcp_packet(sock)
                 if pkt_type != "HELLO" or "peer_id" not in meta:
                     sock.close()
                     return
                 peer_id = meta["peer_id"]
-                # Truyền is_outgoing=False vì đây là kết nối chiều đến
-                if not self._register_connection(peer_id, sock, is_outgoing=False):
+                peer_info = {
+                    "name": meta.get("name", f"Peer-{peer_id}"),
+                    "ip": remote_ip,
+                    "tcp_port": int(meta.get("tcp_port", 0)),
+                }
+                if not self._register_connection(peer_id, sock, is_outgoing=False, peer_info=peer_info):
                     return
-
+                
             while self._running:
                 pkt_type, meta, binary_data = recv_tcp_packet(sock)
                 if pkt_type == "BYE":

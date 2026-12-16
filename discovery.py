@@ -35,7 +35,7 @@ class DiscoveryService:
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if hasattr(socket, "SO_REUSEPORT"):
             try:
-                self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1) # pyright: ignore[reportAttributeAccessIssue]
             except OSError:
                 pass
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -63,8 +63,7 @@ class DiscoveryService:
         if not self._sock:
             return
         packet = encode_udp_presence(self.my_peer_id, self.my_name, self.my_tcp_port, self.status)
-        # Gửi tới cả mạng LAN broadcast và loopback broadcast (hỗ trợ test offline 1 máy)
-        for target_ip in ("255.255.255.255", "127.255.255.255"):
+        for target_ip in ("255.255.255.255", "127.255.255.255", "127.0.0.1"):
             try:
                 self._sock.sendto(packet, (target_ip, self.udp_port))
             except OSError:
@@ -77,6 +76,38 @@ class DiscoveryService:
     def get_peer(self, peer_id: str) -> Optional[Peer]:
         with self._lock:
             return self._peers.get(peer_id)
+
+    def upsert_peer(self, peer_id: str, name: str, ip: str, tcp_port: int) -> None:
+        """Thêm mới hoặc cập nhật thông tin peer từ gói TCP HELLO nếu UDP chưa kịp nhận."""
+        now = time.time()
+        emit_event: Optional[Event] = None
+        with self._lock:
+            existing = self._peers.get(peer_id)
+            if existing is None:
+                peer = Peer(
+                    peer_id=peer_id,
+                    name=name or f"Peer-{peer_id}",
+                    ip=ip,
+                    tcp_port=tcp_port,
+                    status="online",
+                    last_seen=now,
+                )
+                self._peers[peer_id] = peer
+                emit_event = Event("PEER_ONLINE", {"peer": peer.to_dict()})
+            else:
+                was_offline = existing.status == "offline"
+                if name:
+                    existing.name = name
+                if ip:
+                    existing.ip = ip
+                if tcp_port:
+                    existing.tcp_port = tcp_port
+                existing.status = "online"
+                existing.last_seen = now
+                if was_offline:
+                    emit_event = Event("PEER_ONLINE", {"peer": existing.to_dict()})
+        if emit_event:
+            self._emit(emit_event)
 
     def mark_peer_connected(self, peer_id: str, is_connected: bool) -> None:
         with self._lock:
