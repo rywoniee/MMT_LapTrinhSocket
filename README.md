@@ -1,6 +1,8 @@
 # MMT_LapTrinhSocket
 
 ## Cấu trúc thư mục
+
+```text
 MMT_LapTrinhSocket/
 ├── core/                   # Tầng xử lý mạng & nghiệp vụ P2P (Backend)
 │   ├── __init__.py
@@ -15,6 +17,7 @@ MMT_LapTrinhSocket/
 ├── downloads/              # Thư mục lưu tệp tải về
 ├── main.py                 # File chạy duy nhất của toàn bộ ứng dụng
 └── README.md               # Tài liệu hướng dẫn
+```
 
 ## Khởi chạy chương trình
 Trong terminal, sử dụng câu lệnh:
