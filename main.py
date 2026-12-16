@@ -25,7 +25,6 @@ class P2PApplication:
         self.messages: Dict[str, List[Dict[str, Any]]] = {}
         self.transfers: Dict[str, Dict[str, Any]] = {}
 
-        # Khởi tạo 4 thành phần dịch vụ
         self.discovery = DiscoveryService(
             my_peer_id=self.peer_id,
             my_name=self.name,
@@ -78,7 +77,17 @@ class P2PApplication:
 
         if etype == "PEER_CONNECTED":
             pid = p["peer_id"]
-            self.discovery.mark_peer_connected(pid, True)
+            # Tự động thêm hoặc cập nhật Peer vào danh sách Discovery nếu UDP chưa tới kịp
+            if "name" in p or "ip" in p:
+                self.discovery.upsert_peer_from_tcp(
+                    peer_id=pid,
+                    name=p.get("name", ""),
+                    ip=p.get("ip", ""),
+                    tcp_port=int(p.get("tcp_port", 5001)),
+                    is_connected=True,
+                )
+            else:
+                self.discovery.mark_peer_connected(pid, True)
             self._append_system_msg(pid, "Đã thiết lập kết nối TCP.")
 
         elif etype == "PEER_DISCONNECTED":
@@ -89,9 +98,18 @@ class P2PApplication:
 
         elif etype == "MSG_RECEIVED":
             pid = p["peer_id"]
+            # Đảm bảo peer luôn tồn tại trong danh sách bên trái để hiển thị badge chưa đọc
+            if self.discovery.get_peer(pid) is None:
+                self.discovery.upsert_peer_from_tcp(
+                    peer_id=pid,
+                    name=f"Peer-{pid[:4]}",
+                    ip=p.get("ip", ""),
+                    tcp_port=5001,
+                    is_connected=True,
+                )
             self._append_message(pid, "them", p["text"])
             with self._state_lock:
-                is_current = (self.active_peer_id == pid)
+                is_current = self.active_peer_id == pid
             if not is_current:
                 self.discovery.increment_unread(pid)
 
@@ -99,7 +117,7 @@ class P2PApplication:
             self.file_service.handle_file_packet(
                 p["peer_id"], p["pkt_type"], p["meta"], p["binary_data"]
             )
-            return  # Không đẩy dữ liệu nhị phân thô lên SSE
+            return
 
         elif etype == "FILE_PROGRESS":
             tid = p["transfer_id"]
@@ -124,10 +142,8 @@ class P2PApplication:
             if pid:
                 self._append_system_msg(pid, f"[Lỗi tệp] {p.get('message')}")
 
-        # Đẩy sự kiện lên giao diện Web qua SSE
         self.web_app.push_event(event)
 
-    # --- API CHO GIAO DIỆN WEB ---
     def get_state(self) -> Dict[str, Any]:
         peers = [peer.to_dict() for peer in self.discovery.get_peers()]
         with self._state_lock:
@@ -159,7 +175,10 @@ class P2PApplication:
         if not self.transport.is_connected(peer_id):
             ok = self.transport.connect_to_peer(peer)
             if not ok:
-                return {"ok": False, "error": f"Không thể mở kết nối TCP tới {peer.name} ({peer.ip}:{peer.tcp_port})."}
+                return {
+                    "ok": False,
+                    "error": f"Không thể mở kết nối TCP tới {peer.name} ({peer.ip}:{peer.tcp_port}).",
+                }
 
         with self._state_lock:
             self.active_peer_id = peer_id
@@ -227,7 +246,9 @@ if __name__ == "__main__":
     parser.add_argument("--web-port", type=int, default=8001, help="Cổng giao diện Web")
     args = parser.parse_args()
 
-    app = P2PApplication(name=args.name, tcp_port=args.port, udp_port=args.udp_port, web_port=args.web_port)
+    app = P2PApplication(
+        name=args.name, tcp_port=args.port, udp_port=args.udp_port, web_port=args.web_port
+    )
     app.start()
     try:
         while True:

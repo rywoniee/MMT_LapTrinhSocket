@@ -34,7 +34,7 @@ def decode_udp_presence(data: bytes) -> Optional[Dict[str, Any]]:
 
 # --- GIAO THỨC TCP FRAMING ---
 # Cấu trúc frame: <TYPE>|<JSON_META>|<BIN_LEN>\n<BIN_DATA>
-VALID_TYPES = {"HELLO", "MSG", "FILE_START", "FILE_CHUNK", "FILE_END", "FILE_CANCEL", "BYE"}
+VALID_TYPES = {"HELLO", "HELLO_ACK" "MSG", "FILE_START", "FILE_CHUNK", "FILE_END", "FILE_CANCEL", "BYE"}
 MAX_HEADER_SIZE = 8192
 MAX_BINARY_SIZE = 10 * 1024 * 1024  # Giới hạn an toàn 10MB/frame
 
