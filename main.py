@@ -5,11 +5,11 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
-from chat import ChatTransport
-from discovery import DiscoveryService
-from file_transfer import FileTransferService
-from models import Event
-from web_app import WebAppServer
+from core.chat import ChatTransport
+from core.discovery import DiscoveryService
+from core.file_transfer import FileTransferService
+from core.models import Event
+from web.web_app import WebAppServer
 
 
 class P2PApplication:

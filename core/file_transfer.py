@@ -5,8 +5,8 @@ import uuid
 import shutil
 
 from typing import Any, Callable, Dict, Optional
-from chat import ChatTransport
-from models import Event
+from core.chat import ChatTransport
+from core.models import Event
 
 CHUNK_SIZE = 32 * 1024  # 32KB mỗi chunk giúp chat xen kẽ mượt mà
 

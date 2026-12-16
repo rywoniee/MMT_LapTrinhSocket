@@ -5,8 +5,8 @@ import threading
 import time
 
 from typing import Callable, Dict, List, Optional, Set
-from models import Event, Peer
-from protocol import decode_udp_presence, encode_udp_presence
+from core.models import Event, Peer
+from core.protocol import decode_udp_presence, encode_udp_presence
 
 
 class DiscoveryService:

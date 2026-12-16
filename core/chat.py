@@ -2,8 +2,8 @@
 import socket
 import threading
 from typing import Callable, Dict, Optional
-from models import Event, Peer
-from protocol import encode_tcp_packet, recv_tcp_packet
+from core.models import Event, Peer
+from core.protocol import encode_tcp_packet, recv_tcp_packet
 
 
 class ChatTransport:

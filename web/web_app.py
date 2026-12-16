@@ -7,7 +7,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
-from models import Event
+from core.models import Event
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_HTML_PATH = os.path.join(BASE_DIR, "index.html")
