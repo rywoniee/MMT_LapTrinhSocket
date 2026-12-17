@@ -270,18 +270,29 @@ class InterfaceSelectionTests(unittest.TestCase):
                 application.return_value.stop.assert_called_once_with()
                 terminal.assert_not_called()
 
-    def test_cli_selects_terminal_without_constructing_web_server(self):
+    def test_cli_selects_terminal_and_uses_same_name_for_both_transports(self):
         with patch("main.ChatTransport") as transport, patch("main.DiscoveryService") as discovery, \
                 patch("main.FileTransferService"), patch("main.WebAppServer") as web, \
                 patch("cli.PromptSession") as session, patch("cli.patch_stdout"), \
                 contextlib.redirect_stdout(io.StringIO()):
             session.return_value.prompt.return_value = "/quit"
-            main(["--name", "Quan", "--ui", "cli", "--bcast", "127.255.255.255"])
+            main(["--name", "  Quan|Minh  ", "--ui", "cli", "--bcast", "127.255.255.255"])
         web.assert_not_called()
+        self.assertEqual(transport.call_args.kwargs["my_name"], "Quan_Minh")
+        self.assertEqual(discovery.call_args.kwargs["my_name"], "Quan_Minh")
         transport.return_value.start.assert_called_once_with()
         transport.return_value.stop.assert_called_once_with()
         discovery.return_value.start.assert_called_once_with()
         self.assertEqual(discovery.call_args.kwargs["bcast"], "127.255.255.255")
+
+    def test_blank_display_name_is_rejected_before_startup(self):
+        stderr = io.StringIO()
+        with patch("main.P2PApplication") as application, contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                main(["--name", " \t "])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("Display name must not be blank", stderr.getvalue())
+        application.assert_not_called()
 
     def test_invalid_ui_is_rejected_before_startup(self):
         with patch("main.P2PApplication") as application, contextlib.redirect_stderr(io.StringIO()):
