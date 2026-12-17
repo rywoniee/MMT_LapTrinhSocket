@@ -26,13 +26,16 @@ Trong terminal, sử dụng câu lệnh:
 python main.py --name user_name --port 5001 --web-port 8001
 ```
 Trong đó:
-    - port: cổng lắng nghe TCP
-    - web-port: cổng giao diện web
+- port: cổng lắng nghe TCP
+- web-port: cổng giao diện web
 
 ## Lưu ý khi chạy chương trình
 Để giao tiếp UDP Broadcast (port 9999) hoạt động thông suốt trên cả 2 chiều, cần lưu ý:
-    - Các thiết bị phải kết nối vào cùng một mạng LAN (chế độ Private Netwwork)
-    - Cho phép python.exe đi qua Windows Defender Firewall trên cả hai chiều Inbound và Outbound, các bước thực hiện:
+- Các thiết bị phải kết nối vào cùng một mạng LAN (chế độ Private Netwwork)
+- Cho phép python.exe đi qua Windows Defender Firewall trên cả hai chiều Inbound và Outbound, các bước thực hiện:
+
         + Bước 1: Chọn Start, tìm kiếm và mở Windows Defender FireWall
+
         + Bước 2: Ở thanh bên trái, chọn Allow an app or feature through Windows Defender Firewall -> chọn Change settings
+        
         + Bước 3: Tìm trong danh sách mục Python và python.exe, tích vào cả hai ô Private và Public -> chọn OK
