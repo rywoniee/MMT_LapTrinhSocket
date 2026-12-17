@@ -1,10 +1,8 @@
-# chat.py
 import socket
 import threading
 from typing import Callable, Dict, Optional
 from models import Event, Peer
 from protocol import ProtocolError, encode_tcp_packet, recv_tcp_packet
-
 
 class ChatTransport:
     def __init__(
@@ -51,7 +49,7 @@ class ChatTransport:
                 self._server_sock.close()
             except OSError:
                 pass
-        # BYE is best effort: a busy sender must not prevent shutdown.
+       # Gửi BYE: Nếu luồng gửi đang bận thì bỏ qua để không kẹt 
         for sock, send_lock in connections:
             if send_lock.acquire(blocking=False):
                 try:
@@ -61,7 +59,7 @@ class ChatTransport:
                     pass
                 finally:
                     send_lock.release()
-        # Unblock both receivers and senders before waiting for workers.
+        # Mở khóa (Unblock) cả các luồng nhận và luồng gửi trước khi chờ các worker kết thúc
         for sock in sockets:
             self._close_socket(sock)
         for pid in peer_ids:
@@ -110,7 +108,7 @@ class ChatTransport:
             return peer_id in self._connections
 
     def connect_to_peer(self, peer: Peer) -> bool:
-        """Thiết lập kết nối TCP tới peer nếu chưa kết nối."""
+        # Thiết lập kết nối TCP tới peer nếu chưa kết nối
         if peer.peer_id == self.my_peer_id:
             return False
         if self.is_connected(peer.peer_id):
@@ -210,8 +208,7 @@ class ChatTransport:
                 break
 
     def _client_recv_loop(
-        self, sock: socket.socket, known_peer_id: Optional[str], remote_ip: str = ""
-    ) -> None:
+        self, sock: socket.socket, known_peer_id: Optional[str], remote_ip: str = "") -> None:
         peer_id = known_peer_id
         try:
             # Nếu là kết nối đến, gói đầu tiên bắt buộc là HELLO để xác thực danh tính peer
