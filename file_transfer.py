@@ -1,4 +1,3 @@
-# file_transfer.py
 import os
 import threading
 import uuid
@@ -41,7 +40,7 @@ class FileTransferService:
             self._cleanup_incomplete(tid, "Ứng dụng đang tắt.")
 
     def send_file_async(self, peer_id: str, file_path: str, cleanup_after: bool = False) -> Optional[str]:
-        """Khởi chạy luồng gửi file riêng biệt, trả về transfer_id."""
+        # Khởi chạy luồng gửi file riêng biệt, trả về transfer_id
         if not os.path.isfile(file_path):
             self._emit(Event("FILE_ERROR", {"peer_id": peer_id, "message": "Không tìm thấy tệp tin."}))
             return None
@@ -164,7 +163,7 @@ class FileTransferService:
             )
         finally:
             if cleanup_after:
-                # Only caller-owned upload files and their now-empty directory are removed.
+                # Chỉ xóa các file upload thuộc về caller và thư mục chứa chúng nếu đã trống
                 try:
                     os.remove(file_path)
                 except OSError:
@@ -285,7 +284,7 @@ class FileTransferService:
             self._cleanup_incomplete(tid, "Người gửi đã hủy truyền tệp.")
 
     def cleanup_peer_transfers(self, peer_id: str) -> None:
-        """Xóa các tệp đang tải dở nếu đối tác ngắt kết nối đột ngột (Mục 5.3 đề bài)."""
+        # Xóa các tệp đang tải dở nếu đối tác ngắt kết nối đột ngột
         with self._lock:
             tids = [tid for tid, s in self._incoming.items() if s["peer_id"] == peer_id]
         for tid in tids:
