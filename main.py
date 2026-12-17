@@ -1,4 +1,3 @@
-# main.py
 import argparse
 import datetime
 import ipaddress
@@ -24,7 +23,7 @@ class P2PApplication:
         self._event_handler: Optional[Callable[[Event], None]] = None
 
         self._state_lock = threading.Lock()
-        # Order receipt and selection through interface delivery, outside the state lock.
+        # Đảm bảo thứ tự nhận tin và chọn hội thoại khi gửi lên giao diện, nằm ngoài state lock
         self._conversation_lock = threading.RLock()
         self.active_peer_id: Optional[str] = None
         self.messages: Dict[str, List[Dict[str, Any]]] = {}
@@ -291,9 +290,16 @@ def _ipv4_address(value: str) -> str:
         raise argparse.ArgumentTypeError(f"Invalid IPv4 broadcast address: {value!r}")
 
 
+def _display_name(value: str) -> str:
+    name = value.strip()
+    if not name:
+        raise argparse.ArgumentTypeError("Display name must not be blank.")
+    return name.replace("|", "_")
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="LAN P2P Chat & File Sharing")
-    parser.add_argument("--name", required=True, help="Tên hiển thị của người dùng")
+    parser.add_argument("--name", required=True, type=_display_name, help="Tên hiển thị của người dùng")
     parser.add_argument("--port", type=int, default=5001, help="Cổng lắng nghe TCP")
     parser.add_argument("--udp-port", type=int, default=9999, help="Cổng UDP Broadcast")
     parser.add_argument("--web-port", type=int, default=8001, help="Cổng giao diện Web")
