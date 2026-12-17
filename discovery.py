@@ -1,17 +1,18 @@
-# discovery.py
 import errno
 import logging
 import socket
 import threading
 import time
 
-from copy import deepcopy
+from copy import copy
 from typing import Callable, Dict, List, Optional
 from models import Event, Peer
 from protocol import decode_udp_presence, encode_udp_presence
 
 
 logger = logging.getLogger(__name__)
+BROADCAST_INTERVAL = 3.0
+EXPIRY_CHECK_INTERVAL = 1.0
 
 
 class DiscoveryService:
@@ -37,9 +38,10 @@ class DiscoveryService:
         self._peers: Dict[str, Peer] = {}
         self._undiscovered_unread: Dict[str, int] = {}
         self._lock = threading.Lock()
-        # Keep transition notifications ordered without holding the peer lock in callbacks.
+        # Giữ thứ tự gửi event chuyển trạng thái mà không giữ peer lock lúc gọi 
         self._transition_lock = threading.RLock()
-        self._running = False
+        self._stop_event = threading.Event()
+        self._stop_event.set()
         self._sock: Optional[socket.socket] = None
         self._send_lock = threading.Lock()
         self._last_send_error: Optional[str] = None
@@ -67,7 +69,7 @@ class DiscoveryService:
             self.stop()
             raise
 
-        self._running = True
+        self._stop_event.clear()
         for target, name in ((self._broadcast_loop, "UDP-Broadcaster"),
                              (self._listen_loop, "UDP-Listener"),
                              (self._timeout_loop, "UDP-TimeoutChecker")):
@@ -76,7 +78,7 @@ class DiscoveryService:
             self._threads.append(thread)
 
     def stop(self) -> None:
-        self._running = False
+        self._stop_event.set()
         sock = self._sock
         self._sock = None
         if sock:
@@ -106,7 +108,7 @@ class DiscoveryService:
                 if self._sock is not sock:
                     return
                 error = str(exc)
-                # Report a repeated failure once until the socket sends successfully again.
+                # Chỉ log lỗi lặp lại một lần cho đến khi socket gửi thành công trở lại
                 if error != self._last_send_error:
                     logger.warning("UDP send to %s:%s failed: %s", self.bcast, self.udp_port, exc)
                     self._last_send_error = error
@@ -115,11 +117,11 @@ class DiscoveryService:
 
     def get_peers(self) -> List[Peer]:
         with self._lock:
-            return [deepcopy(peer) for peer in self._peers.values() if peer.status != "offline"]
+            return [copy(peer) for peer in self._peers.values() if peer.status != "offline"]
 
     def get_peer(self, peer_id: str) -> Optional[Peer]:
         with self._lock:
-            return deepcopy(self._peers.get(peer_id))
+            return copy(self._peers.get(peer_id))
 
     def mark_peer_connected(self, peer_id: str, is_connected: bool) -> None:
         with self._lock:
@@ -146,22 +148,23 @@ class DiscoveryService:
             self.event_callback(event)
 
     def _broadcast_loop(self) -> None:
-        while self._running:
+        while not self._stop_event.is_set():
             self.broadcast_now()
-            time.sleep(3.0)
+            if self._stop_event.wait(BROADCAST_INTERVAL):
+                break
 
     def _listen_loop(self) -> None:
         sock = self._sock
-        while self._running and sock:
+        while sock and not self._stop_event.is_set():
             try:
                 data, addr = sock.recvfrom(1024)
             except socket.timeout:
                 continue
             except OSError as exc:
-                # Windows reports an oversized datagram instead of returning truncated data.
+                # Trên Windows, gói tin quá kích thước sẽ báo lỗi thay vì tự cắt ngắn dữ liệu trả về
                 if exc.errno == errno.EMSGSIZE or getattr(exc, "winerror", None) == 10040:
                     continue
-                if self._running:
+                if not self._stop_event.is_set():
                     logger.error("UDP receive on 0.0.0.0:%s failed: %s", self.udp_port, exc)
                 break
 
@@ -198,22 +201,20 @@ class DiscoveryService:
                         or existing.tcp_port != parsed["tcp_port"]
                         or existing.status != parsed["status"]
                     )
-                    existing.name = parsed["name"]
-                    existing.ip = sender_ip
-                    existing.tcp_port = parsed["tcp_port"]
-                    existing.status = parsed["status"]
                     existing.last_seen = now
-                    if was_offline:
-                        emit_event = Event("PEER_ONLINE", {"peer": existing.to_dict()})
-                    elif details_changed:
-                        emit_event = Event("PEER_UPDATED", {"peer": existing.to_dict()})
+                    if details_changed:
+                        existing.name = parsed["name"]
+                        existing.ip = sender_ip
+                        existing.tcp_port = parsed["tcp_port"]
+                        existing.status = parsed["status"]
+                        event_type = "PEER_ONLINE" if was_offline else "PEER_UPDATED"
+                        emit_event = Event(event_type, {"peer": existing.to_dict()})
 
             if emit_event:
                 self._emit(emit_event)
 
     def _timeout_loop(self) -> None:
-        while self._running:
-            time.sleep(1.0)
+        while not self._stop_event.wait(EXPIRY_CHECK_INTERVAL):
             self._expire_peers()
 
     def _expire_peers(self) -> None:
