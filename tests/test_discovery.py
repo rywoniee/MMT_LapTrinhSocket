@@ -217,17 +217,10 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_timeout_loop_expires_on_first_poll_at_boundary(self):
         self.announce()
-        self.discovery._running = True
-        self.clock.return_value = 109.0
-
-        def poll(interval):
-            self.assertEqual(interval, 1.0)
-            self.clock.return_value += interval
-            self.discovery._running = False
-
-        with patch("discovery.time.sleep", side_effect=poll) as sleep:
+        self.clock.return_value = 110.0
+        with patch.object(self.discovery._stop_event, "wait", side_effect=[False, True]) as wait:
             self.discovery._timeout_loop()
-        sleep.assert_called_once_with(1.0)
+        self.assertEqual(wait.call_args_list, [call(1.0), call(1.0)])
         self.assertEqual(self.discovery.get_peers(), [])
         self.assertEqual(self.event_types(), ["PEER_ONLINE", "PEER_OFFLINE"])
 
@@ -399,14 +392,14 @@ class BroadcastTests(unittest.TestCase):
             with self.subTest(destination=destination):
                 discovery = DiscoveryService("local", "Local", 5001, udp_port=9998, bcast=destination)
                 discovery._sock = Mock()
-                discovery._running = True
+                discovery._stop_event.clear()
 
                 discovery.broadcast_now()
                 discovery.set_status("away")
-                with patch("discovery.time.sleep", side_effect=lambda _: setattr(discovery, "_running", False)) as sleep:
+                with patch.object(discovery._stop_event, "wait", return_value=True) as wait:
                     discovery._broadcast_loop()
 
-                sleep.assert_called_once_with(3.0)
+                wait.assert_called_once_with(3.0)
                 online = encode_udp_presence("local", "Local", 5001, "online")
                 away = encode_udp_presence("local", "Local", 5001, "away")
                 self.assertEqual(discovery._sock.sendto.call_args_list, [
@@ -418,13 +411,10 @@ class BroadcastTests(unittest.TestCase):
         discovery._sock = Mock()
         error = OSError(10051, "Network is unreachable")
         discovery._sock.sendto.side_effect = [error, error, None, error, None]
-        discovery._running = True
+        discovery._stop_event.clear()
 
-        def poll(_):
-            if discovery._sock.sendto.call_count == 5:
-                discovery._running = False
-
-        with self.assertLogs("discovery", level="WARNING") as logs, patch("discovery.time.sleep", side_effect=poll):
+        with self.assertLogs("discovery", level="WARNING") as logs, \
+                patch.object(discovery._stop_event, "wait", side_effect=[False] * 4 + [True]):
             discovery._broadcast_loop()
 
         self.assertEqual(discovery._sock.sendto.call_count, 5)
@@ -438,7 +428,7 @@ class BroadcastTests(unittest.TestCase):
         discovery = DiscoveryService("local", "Local", 5001)
         sock = Mock()
         discovery._sock = sock
-        discovery._running = True
+        discovery._stop_event.clear()
 
         def close_during_send(*_):
             discovery.stop()
@@ -459,7 +449,7 @@ class DiscoverySocketTests(unittest.TestCase):
         discovery = DiscoveryService("local", "Local", 5001, event_callback=events.append)
         sock = Mock()
         discovery._sock = sock
-        discovery._running = True
+        discovery._stop_event.clear()
 
         def receive(_):
             if sock.recvfrom.call_count == 1:
@@ -479,7 +469,7 @@ class DiscoverySocketTests(unittest.TestCase):
     def test_unexpected_receive_error_is_reported(self):
         discovery = DiscoveryService("local", "Local", 5001)
         discovery._sock = Mock()
-        discovery._running = True
+        discovery._stop_event.clear()
         error = OSError(10050, "Network is down")
         discovery._sock.recvfrom.side_effect = error
 
@@ -526,7 +516,7 @@ class DiscoverySocketTests(unittest.TestCase):
                     else:
                         sock.close.assert_called_once_with()
                     self.assertIsNone(discovery._sock)
-                    self.assertFalse(discovery._running)
+                    self.assertTrue(discovery._stop_event.is_set())
                     thread.assert_not_called()
 
     def test_optional_reuseport_failure_is_reported_and_startup_continues(self):
@@ -545,7 +535,7 @@ class DiscoverySocketTests(unittest.TestCase):
             self.assertIn("SO_REUSEPORT", logs.output[0])
             self.assertIn("0.0.0.0:9999", logs.output[0])
             self.assertIn("Option not supported", logs.output[0])
-            self.assertTrue(discovery._running)
+            self.assertFalse(discovery._stop_event.is_set())
             sock.setsockopt.assert_any_call(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             sock.bind.assert_called_once_with(("", 9999))
             sock.settimeout.assert_called_once_with(1.0)

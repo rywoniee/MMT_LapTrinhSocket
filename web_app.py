@@ -1,4 +1,3 @@
-# web_app.py
 import json
 import os
 import queue
@@ -42,7 +41,7 @@ class WebAppServer:
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
-                pass  # Tắt log HTTP mặc định để console gọn gàng
+                pass
 
             def _send_json(self, data: Any, status: int = 200) -> None:
                 body = json.dumps(data, ensure_ascii=False).encode("utf-8")

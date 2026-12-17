@@ -52,7 +52,7 @@ Stop web mode with Ctrl+C in its launching terminal.
 
 | Argument | Actual behavior/default |
 | --- | --- |
-| `--name NAME` | Required display name; quote names containing spaces. Use a short, nonempty name. Presence strips outer spaces and replaces `\|` with `_`. |
+| `--name NAME` | Required display name. Quote names containing spaces. Startup strips outer spaces, rejects blank names, and replaces `\|` with `_` for both UDP discovery and TCP chat. |
 | `--ui cli\|web` | Defaults to `web`. |
 | `--port PORT` | TCP chat/file listener on all IPv4 interfaces; default `5001`. Use an available port from 1–65535. |
 | `--udp-port PORT` | UDP discovery listener on all IPv4 interfaces; default `9999`. Peers must share this port. |
@@ -361,7 +361,7 @@ removing it. No cleanup procedure should target personal files or shared folders
 | Unexpected disconnect during simultaneous selection | Avoid initiating TCP from both sides at the same time. One side connects first; the other waits for its connection notification before selecting. Connection replacement can otherwise clear selection. |
 | Invalid/unreadable path | Supply one regular file path relative to the launch directory or an absolute path. Match surrounding quotes. CLI does not expand shell variables; check permissions and that the file still exists. |
 | Interrupted transfer / disk error | Read the file-error notification; check free space and permissions in the receiver's working-directory `downloads`. Reconnect and resend; there is no resume or receiver acknowledgement. Orderly cancellation removes tracked partial files; a forced kill can leave them. Inspect only your own dedicated download/test directory. |
-| Shutdown takes a few seconds | Discovery's broadcast worker sleeps up to 3 seconds and socket loops poll at 1 second. Normal shutdown closes sockets and joins workers. Connected TCP sends have no deadline, so a stalled remote may delay foreground send/leave operations until the connection closes. |
+| Shutdown takes a few seconds | Discovery timers wake immediately on shutdown. Socket loops may take up to their 1-second polling interval to finish. Connected TCP sends have no deadline, so a stalled remote may delay foreground send/leave operations until the connection closes. |
 
 This project has no authentication, encryption, persistent history, file checksum,
 receiver delivery confirmation or resume. Use it on a trusted LAN. Keep source

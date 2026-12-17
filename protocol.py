@@ -1,4 +1,3 @@
-# protocol.py
 import json
 import socket
 from typing import Any, Dict, Optional, Tuple
@@ -8,9 +7,7 @@ class ProtocolError(Exception):
     pass
 
 
-# --- GIAO THỨC UDP DISCOVERY ---
 def encode_udp_presence(peer_id: str, name: str, tcp_port: int, status: str) -> bytes:
-    # Định dạng mở rộng từ mẫu đề bài: HELLO|<peer_id>|<name>|<tcp_port>|<status>
     safe_name = name.replace("|", "_").strip()
     msg = f"HELLO|{peer_id}|{safe_name}|{tcp_port}|{status}"
     return msg.encode("utf-8")
@@ -35,15 +32,14 @@ def decode_udp_presence(data: bytes) -> Optional[Dict[str, Any]]:
             "tcp_port": tcp_port,
             "status": parts[4],
         }
-    except Exception:
+    except ValueError:
         return None
 
 
-# --- GIAO THỨC TCP FRAMING ---
 # Cấu trúc frame: <TYPE>|<JSON_META>|<BIN_LEN>\n<BIN_DATA>
 VALID_TYPES = {"HELLO", "MSG", "FILE_START", "FILE_CHUNK", "FILE_END", "FILE_CANCEL", "BYE"}
 MAX_HEADER_SIZE = 8192
-MAX_BINARY_SIZE = 10 * 1024 * 1024  # Giới hạn an toàn 10MB/frame
+MAX_BINARY_SIZE = 10 * 1024 * 1024
 
 
 def encode_tcp_packet(pkt_type: str, meta: Optional[Dict[str, Any]] = None, binary_data: bytes = b"") -> bytes:

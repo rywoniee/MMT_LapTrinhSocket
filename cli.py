@@ -8,6 +8,9 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from models import Event
 
 
+NO_ACTIVE_CHAT = "No conversation is active. Use /chat <name|number> to select a peer."
+
+
 class TerminalUI:
     def __init__(self, app):
         self.app = app
@@ -51,31 +54,32 @@ class TerminalUI:
             return True
         if command == "/quit":
             return False
-        parts = command.split()
-        if parts[0] == "/help":
-            if len(parts) != 1:
+        action, *arguments = command.split(maxsplit=1)
+        argument = arguments[0] if arguments else ""
+        if action == "/help":
+            if argument:
                 self.show_message("Usage: /help")
             else:
                 self.show_help()
-        elif parts[0] == "/list":
-            if len(parts) != 1:
+        elif action == "/list":
+            if argument:
                 self.show_message("Usage: /list")
             else:
                 self.show_peers()
-        elif parts[0] == "/chat":
-            if len(parts) == 1:
-                self.show_message("Usage: /chat <name|number>")
+        elif action == "/chat":
+            if argument:
+                self.select_chat(argument)
             else:
-                self.select_chat(command.split(maxsplit=1)[1])
-        elif parts[0] == "/send":
-            self.send_file(command[len("/send"):].strip())
-        elif parts[0] == "/leave":
-            if len(parts) != 1:
+                self.show_message("Usage: /chat <name|number>")
+        elif action == "/send":
+            self.send_file(argument)
+        elif action == "/leave":
+            if argument:
                 self.show_message("Usage: /leave")
             else:
                 peer_id = self.app.active_peer_id
                 if not peer_id:
-                    self.show_message("No conversation is active. Use /chat <name|number> to select a peer.")
+                    self.show_message(NO_ACTIVE_CHAT)
                 else:
                     try:
                         result = self.app.leave_chat(peer_id)
@@ -83,13 +87,12 @@ class TerminalUI:
                             self.show_message(f"[Error] {result.get('error') or 'Could not leave conversation.'}")
                     except Exception as exc:
                         self.show_message(f"[Error] Could not leave conversation: {exc}")
-        elif parts[0] == "/status":
-            if len(parts) != 2 or parts[1] not in ("online", "away"):
+        elif action == "/status":
+            if argument not in ("online", "away"):
                 self.show_message("Usage: /status online|away")
             else:
                 try:
-                    # STATUS_CHANGED synchronously supplies the success confirmation.
-                    result = self.app.set_status(parts[1])
+                    result = self.app.set_status(argument)
                     if not result["ok"]:
                         self.show_message(f"[Error] {result.get('error') or 'Could not update status.'}")
                 except Exception as exc:
@@ -99,7 +102,7 @@ class TerminalUI:
         else:
             peer_id = self.app.active_peer_id
             if not peer_id:
-                self.show_message("No conversation is active. Use /chat <name|number> to select a peer.")
+                self.show_message(NO_ACTIVE_CHAT)
             else:
                 try:
                     result = self.app.send_message(peer_id, text)
@@ -120,7 +123,7 @@ class TerminalUI:
             return
         peer_id = self.app.active_peer_id
         if not peer_id:
-            self.show_message("No conversation is active. Use /chat <name|number> to select a peer.")
+            self.show_message(NO_ACTIVE_CHAT)
             return
         try:
             if not stat.S_ISREG(os.stat(path).st_mode):
@@ -179,17 +182,18 @@ class TerminalUI:
         self.show_message("\n".join(lines))
 
     def handle_event(self, event: Event) -> None:
+        if event.type == "FILE_PACKET_RECEIVED":
+            return
         payload = event.payload if isinstance(event.payload, dict) else {}
         peer = payload.get("peer")
         peer = peer if isinstance(peer, dict) else {}
-        name = peer.get("name") or peer.get("peer_id") or payload.get("peer_id") or "Unknown peer"
         peer_id = peer.get("peer_id") or payload.get("peer_id")
+        name = peer.get("name") or peer_id or "Unknown peer"
         if not peer.get("name") and peer_id:
             known_peer = self.app.discovery.get_peer(peer_id)
             if known_peer and isinstance(known_peer.name, str) and known_peer.name:
                 name = known_peer.name
         if event.type in ("PEER_ONLINE", "PEER_OFFLINE", "PEER_UPDATED"):
-            peer_id = peer.get("peer_id") or payload.get("peer_id")
             status = peer.get("status")
             previous_status = self._peer_statuses.get(peer_id)
             if peer_id and status:
@@ -225,8 +229,6 @@ class TerminalUI:
             self.show_message(f"[*] Status: {payload.get('status') or 'unknown'}.")
         elif event.type in ("FILE_ERROR", "FILE_PROGRESS"):
             self.handle_file_event(event.type, payload, name)
-        elif event.type == "FILE_PACKET_RECEIVED":
-            return
         else:
             self.show_message(f"[*] Event: {event.type or 'unknown'}")
 

@@ -67,7 +67,7 @@ class PresencePacketTests(unittest.TestCase):
     def test_listener_continues_after_rejected_packets(self):
         callback = Mock()
         discovery = DiscoveryService("local", "Local", 5001, event_callback=callback)
-        discovery._running = True
+        discovery._stop_event.clear()
         discovery._sock = Mock()
         discovery._sock.recvfrom.side_effect = [
             (b"\xff", ("127.0.0.2", 9999)),
@@ -95,7 +95,7 @@ class PresencePacketTests(unittest.TestCase):
     def test_oversized_datagram_error_does_not_stop_listener(self):
         callback = Mock()
         discovery = DiscoveryService("local", "Local", 5001, event_callback=callback)
-        discovery._running = True
+        discovery._stop_event.clear()
         sock = Mock()
         discovery._sock = sock
 

@@ -1,4 +1,3 @@
-# file_transfer.py
 import os
 import threading
 import uuid

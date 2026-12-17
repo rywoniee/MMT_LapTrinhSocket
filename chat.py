@@ -1,4 +1,3 @@
-# chat.py
 import socket
 import threading
 from typing import Callable, Dict, Optional
@@ -127,7 +126,6 @@ class ChatTransport:
             sock.connect((peer.ip, peer.tcp_port))
             sock.settimeout(None)
 
-            # Gửi gói định danh HELLO ngay sau khi bắt tay TCP
             hello_pkt = encode_tcp_packet(
                 "HELLO",
                 {"peer_id": self.my_peer_id, "name": self.my_name, "tcp_port": self.tcp_port},
@@ -214,7 +212,6 @@ class ChatTransport:
     ) -> None:
         peer_id = known_peer_id
         try:
-            # Nếu là kết nối đến, gói đầu tiên bắt buộc là HELLO để xác thực danh tính peer
             if peer_id is None:
                 pkt_type, meta, _ = recv_tcp_packet(sock)
                 if pkt_type != "HELLO" or "peer_id" not in meta:
