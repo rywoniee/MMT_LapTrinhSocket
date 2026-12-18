@@ -33,7 +33,7 @@ Dùng Python 3.10 trở lên. Chạy các lệnh bên dưới từ thư mục g�
 Chế độ Web dùng thư viện chuẩn của Python.
 
 ```powershell
-python main.py --name Quan --port 5001 --web-port 8001
+python main.py --name username --port 5001 --web-port 8001
 ```
 
 Mở [http://127.0.0.1:8001](http://127.0.0.1:8001) trên máy đang chạy chương trình. Nhấn Ctrl+C trong cửa sổ terminal để thoát.
@@ -50,8 +50,8 @@ python -m venv .venv
 Chạy mỗi lệnh sau trong một cửa sổ terminal riêng hoặc trên một máy khác trong cùng mạng LAN. Nếu dùng hai máy, cài thư viện trên cả hai máy.
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 main.py --ui cli --name Quan --port 5001
-.\.venv\Scripts\python.exe -X utf8 main.py --ui cli --name Minh --port 5002
+.\.venv\Scripts\python.exe -X utf8 main.py --ui cli --name username_1 --port 5001
+.\.venv\Scripts\python.exe -X utf8 main.py --ui cli --name username_2 --port 5002
 ```
 
 Tin nhắn và thông báo mới xuất hiện trong khi bạn gõ, đồng thời giữ nguyên nội dung đang nhập và vị trí con trỏ. Dùng `/quit` để thoát.
