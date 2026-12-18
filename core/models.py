@@ -1,6 +1,5 @@
-# models.py
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 import time
 
 
@@ -10,8 +9,8 @@ class Peer:
     name: str
     ip: str
     tcp_port: int
-    status: str = "online"          # "online" | "away" | "offline"
-    last_seen: float = field(default_factory=time.time)
+    status: str = "online"
+    last_seen: float = field(default_factory=time.monotonic)
     connected: bool = False
     unread_count: int = 0
 
@@ -30,7 +29,7 @@ class Peer:
 
 @dataclass
 class Event:
-    type: str                       # VD: PEER_ONLINE, PEER_OFFLINE, MSG_RECEIVED, FILE_PROGRESS...
+    type: str
     payload: Dict[str, Any] = field(default_factory=dict)
     timestamp: float = field(default_factory=time.time)
 

@@ -1,4 +1,3 @@
-# web_app.py
 import json
 import os
 import queue
@@ -7,7 +6,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
-from models import Event
+from core.models import Event
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_HTML_PATH = os.path.join(BASE_DIR, "index.html")
@@ -28,19 +27,36 @@ class WebAppServer:
         self._sse_clients: List[queue.Queue] = []
         self._sse_lock = threading.Lock()
         self._httpd: Optional[ThreadingHTTPServer] = None
+        self._server_thread: Optional[threading.Thread] = None
+        self._running = False
 
     def push_event(self, event: Event) -> None:
-        payload = json.dumps(event.to_dict(), ensure_ascii=False)
+        payload = json.dumps(event.to_dict(), ensure_ascii=False, default=str)
         with self._sse_lock:
-            for q in self._sse_clients:
-                q.put(payload)
+            for client in self._sse_clients[:]:
+                try:
+                    client.put_nowait(payload)
+                except queue.Full:
+                    self._finish_stream(client)
+                    self._sse_clients.remove(client)
+
+    @staticmethod
+    def _finish_stream(client: queue.Queue) -> None:
+        try:
+            client.put_nowait(None)
+        except queue.Full:
+            try:
+                client.get_nowait()
+            except queue.Empty:
+                pass
+            client.put_nowait(None)
 
     def start(self) -> None:
         server_ref = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
-                pass  # Tắt log HTTP mặc định để console gọn gàng
+                pass
 
             def _send_json(self, data: Any, status: int = 200) -> None:
                 body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -73,13 +89,18 @@ class WebAppServer:
                     self.send_header("Cache-Control", "no-cache")
                     self.send_header("Connection", "keep-alive")
                     self.end_headers()
-                    q: queue.Queue = queue.Queue()
+                    q: queue.Queue = queue.Queue(maxsize=100)
                     with server_ref._sse_lock:
                         server_ref._sse_clients.append(q)
                     try:
-                        while True:
-                            msg = q.get()
-                            self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
+                        while server_ref._running:
+                            try:
+                                msg = q.get(timeout=15.0)
+                                if msg is None:
+                                    break
+                                self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
+                            except queue.Empty:
+                                self.wfile.write(b": ping\n\n")
                             self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
@@ -99,16 +120,29 @@ class WebAppServer:
 
                     tmp_dir = tempfile.mkdtemp(prefix="p2p_upload_")
                     tmp_path = os.path.join(tmp_dir, safe_name)
-                    remaining = content_len
-                    with open(tmp_path, "wb") as f:
-                        while remaining > 0:
-                            chunk = self.rfile.read(min(65536, remaining))
-                            if not chunk:
-                                break
-                            f.write(chunk)
-                            remaining -= len(chunk)
-
-                    res = server_ref.api["send_file"](peer_id, tmp_path)
+                    res = {"ok": False}
+                    try:
+                        remaining = content_len
+                        with open(tmp_path, "wb") as f:
+                            while remaining > 0:
+                                chunk = self.rfile.read(min(65536, remaining))
+                                if not chunk:
+                                    raise OSError("Upload ended before all bytes were received.")
+                                f.write(chunk)
+                                remaining -= len(chunk)
+                        res = server_ref.api["send_file"](peer_id, tmp_path, cleanup_after=True)
+                    except Exception as exc:
+                        res = {"ok": False, "error": str(exc)}
+                    finally:
+                        if not res.get("ok"):
+                            try:
+                                os.remove(tmp_path)
+                            except OSError:
+                                pass
+                            try:
+                                os.rmdir(tmp_dir)
+                            except OSError:
+                                pass
                     self._send_json(res)
                     return
 
@@ -126,8 +160,27 @@ class WebAppServer:
                     )
                 elif self.path == "/api/status":
                     self._send_json(server_ref.api["set_status"](payload.get("status", "online")))
+                elif self.path == "/api/chat/leave":
+                    self._send_json(server_ref.api["leave_chat"](payload.get("peer_id", "")))
                 else:
                     self.send_error(404)
 
         self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
-        threading.Thread(target=self._httpd.serve_forever, name="WebApp-Server", daemon=True).start()
+        self._running = True
+        self._server_thread = threading.Thread(target=self._httpd.serve_forever, name="WebApp-Server", daemon=True)
+        self._server_thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        if self._httpd:
+            if self._server_thread and self._server_thread.ident is not None:
+                self._httpd.shutdown()
+            with self._sse_lock:
+                for client in self._sse_clients:
+                    self._finish_stream(client)
+            self._httpd.server_close()
+            self._httpd = None
+        if self._server_thread:
+            if self._server_thread.ident is not None:
+                self._server_thread.join()
+            self._server_thread = None
